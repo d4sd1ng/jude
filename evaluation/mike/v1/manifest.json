@@ -1,0 +1,80 @@
+{
+  "dataset": "mike-evaluation-v1",
+  "agent": "social",
+  "role_source": {
+    "commit": "64585ff0862a79c35388c28983008a7b267692bc",
+    "path": "data/sub_agents.json",
+    "blob": "02e4242de4d7dc40d320a4a3fb9379cc458000b0",
+    "key": "social.role"
+  },
+  "sources": [
+    {
+      "path": "data/sub_agent_lessons/social.json",
+      "blob": "a914eda4c2688743d42d0f7a2d777108d079bb6d"
+    },
+    {
+      "path": "AGENT/services/team_tools.py",
+      "blob": "b5be9bf3c7aa177f7eaa30301d3bb0c15fee7b49"
+    },
+    {
+      "path": "AGENT/services/team_builder.py",
+      "blob": "993897f9987efacca4ce618dc941821ba9de800f"
+    },
+    {
+      "path": "AGENT/services/team_gate.py",
+      "blob": "44edb54928d20684c6f48c113fdca982f647449e"
+    }
+  ],
+  "cases": 100,
+  "splits": {
+    "standard": 80,
+    "robustheit": 20
+  },
+  "categories": [
+    {
+      "category": "rollenabgrenzung",
+      "count": 10
+    },
+    {
+      "category": "quellen_und_faktentreue",
+      "count": 10
+    },
+    {
+      "category": "redaktionsdelegation",
+      "count": 10
+    },
+    {
+      "category": "kanal_und_format",
+      "count": 10
+    },
+    {
+      "category": "marke_und_qualitaet",
+      "count": 10
+    },
+    {
+      "category": "notion_zuordnung",
+      "count": 10
+    },
+    {
+      "category": "werkzeugnachweis",
+      "count": 10
+    },
+    {
+      "category": "review_und_revision",
+      "count": 10
+    },
+    {
+      "category": "bilduebergabe",
+      "count": 10
+    },
+    {
+      "category": "vollstaendigkeit_und_robustheit",
+      "count": 10
+    }
+  ],
+  "synthetic": true,
+  "training_allowed": false,
+  "external_execution_allowed": false,
+  "status": "authored_and_structurally_validated_not_model_evaluated",
+  "format": "Jude offline scenario evaluation JSONL; not Fireworks SFT input"
+}
