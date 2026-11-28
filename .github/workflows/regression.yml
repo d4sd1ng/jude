@@ -9,10 +9,6 @@ jobs:
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      AI_DATA_ROOT: ${{ runner.temp }}/jude-ai-data
-      JUDE_DIR: ${{ github.workspace }}
-      JUDE_DATA_DIR: ${{ runner.temp }}/jude-runtime
     defaults:
       run:
         working-directory: AGENT
@@ -28,7 +24,11 @@ jobs:
           python -m compileall -q .
           node --check web/static/app.js
       - name: Isolated runtime
-        run: mkdir -p "$AI_DATA_ROOT" "$JUDE_DATA_DIR"
+        run: |
+          mkdir -p "$RUNNER_TEMP/jude-ai-data" "$RUNNER_TEMP/jude-runtime"
+          echo "AI_DATA_ROOT=$RUNNER_TEMP/jude-ai-data" >> "$GITHUB_ENV"
+          echo "JUDE_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "JUDE_DATA_DIR=$RUNNER_TEMP/jude-runtime" >> "$GITHUB_ENV"
       - name: Native dependencies
         run: sudo apt-get update && sudo apt-get install -y libportaudio2 tesseract-ocr tesseract-ocr-deu poppler-utils
       - name: Python dependencies
