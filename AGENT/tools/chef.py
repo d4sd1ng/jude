@@ -300,9 +300,8 @@ def register_context(registry: ToolRegistry, router=None, **_kontext) -> None:
         dienst = SubAgentService(registry, router)
         agenten = dienst.list()
         bekannt = {a["name"]: a for a in agenten}
-        from services.team_availability import paused_spec
         from services.review import ReviewQueue
-        layout_queue = ReviewQueue() if paused_spec(dienst, "designer") else None
+        layout_queue = ReviewQueue() if bekannt.get("designer", {}).get("pausiert") else None
 
         def bearbeitbar(auftrag: dict) -> bool:
             if layout_queue is None or not auftrag.get("review_id"):

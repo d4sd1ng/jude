@@ -1,0 +1,39 @@
+name: Jude regression
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AI_DATA_ROOT: ${{ runner.temp }}/jude-ai-data
+      JUDE_DIR: ${{ github.workspace }}
+      JUDE_DATA_DIR: ${{ runner.temp }}/jude-runtime
+    defaults:
+      run:
+        working-directory: AGENT
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Syntax checks
+        run: |
+          python -m compileall -q .
+          node --check web/static/app.js
+      - name: Isolated runtime
+        run: mkdir -p "$AI_DATA_ROOT" "$JUDE_DATA_DIR"
+      - name: Native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 tesseract-ocr tesseract-ocr-deu poppler-utils
+      - name: Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Targeted tests
+        run: python -m pytest -q tests/test_team_availability.py tests/test_json_store.py
+      - name: Regression tests
+        run: python -m pytest -q
