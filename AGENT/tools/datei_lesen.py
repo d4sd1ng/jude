@@ -155,6 +155,8 @@ def read_project_file(path: str, max_characters: int = 12000) -> str:
 
 def list_project_files(path: str = ".", pattern: str = "*") -> dict:
     """Verzeichnisinhalt einer erlaubten Wurzel – Namen, Größe, Änderungsdatum."""
+    if ".." in pattern or "/" in pattern or "\\" in pattern:
+        raise ValueError("Ungültiges Glob-Muster: Pfadbestandteile sind nicht erlaubt.")
     # 'required' im Werkzeug-Schema (siehe tools/skills.py) reicht allein
     # NICHT - es verhindert nur ein KOMPLETT fehlendes 'path', nicht einen
     # leeren oder Wurzel-aequivalenten Wert wie '', '.', './' oder '/'. Genau
@@ -177,6 +179,9 @@ def list_project_files(path: str = ".", pattern: str = "*") -> dict:
             continue
         eintraege = []
         for kind in sorted(ziel.glob(pattern))[:200]:
+            aufgeloest = kind.resolve()
+            if not any(aufgeloest == w or w in aufgeloest.parents for w in wurzeln):
+                continue
             eintraege.append({
                 "name": kind.name,
                 "art": "Ordner" if kind.is_dir() else "Datei",

@@ -133,11 +133,12 @@ class AgentRunner:
                 letzter["schluessel"], letzter["zaehler"] = schluessel, 1
             ergebnis = original(werkzeug, argumente)
             letzter["ergebnis"] = ergebnis
-            if self._ist_fehlschlag(ergebnis):
+            fehler = self._ist_fehlschlag(ergebnis)
+            if fehler:
                 fehlschlaege.append(str(ergebnis).strip()[:300])
             wartet_auf_bestaetigung = (isinstance(ergebnis, str)
                                        and "wartet auf deine Bestätigung" in ergebnis)
-            if not wartet_auf_bestaetigung:
+            if not fehler and not wartet_auf_bestaetigung:
                 erfolgreiche_werkzeuge.append(werkzeug)
             if werkzeug == "submit_for_review" and isinstance(ergebnis, dict) and ergebnis.get("id"):
                 eingereichte_ids.append(ergebnis["id"])

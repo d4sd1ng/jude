@@ -485,7 +485,11 @@ class ContentGate:
                                  f"fertig - reiner Text ist noch kein fertiges Stueck. Der Text selbst "
                                  f"muss dafuer nicht geaendert werden; pruefe per inform_colleague, ob "
                                  f"Heike informiert wurde, und warte auf ihre Vorlage.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
+                        from services.team_availability import paused_spec
+                        from services.team_registry import AgentRegistry
+                        designer_pausiert = bool(paused_spec(AgentRegistry(None), "designer"))
+                        queue.revision(vorlage["id"], f"Jude: {grund}",
+                                       sofort_nachfassen=not designer_pausiert)
                         try:
                             from services.notifications import NotificationService
                             NotificationService().create("revision",

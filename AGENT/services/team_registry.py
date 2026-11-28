@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.paths import DATA_DIR
+from core.json_store import JSON_WRITE_LOCK, atomic_write_json
 
 _NAME_RE = re.compile(r"^[A-Za-zÄÖÜäöüß0-9 _-]{2,40}$")
 
@@ -36,8 +37,7 @@ class AgentRegistry:
             return {}
 
     def _save(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_json(self.path, data)
 
     @staticmethod
     def _key(name: str) -> str:
@@ -64,25 +64,27 @@ class AgentRegistry:
         unknown = [s for s in skills if s not in self.registry.tools]
         if unknown:
             raise ValueError("Unbekannte Skills: " + ", ".join(unknown))
-        data = self._load()
-        # Name und Alter geben dem Mitarbeiter eine Identitaet: der Agent stellt
-        # sich damit vor und Tino kann ihn ansprechen wie einen Kollegen.
-        vorhanden = data.get(self._key(name), {})
-        spec = {"name": name, "role": role, "skills": skills, "model": model,
-                "person": (person or vorhanden.get("person") or "").strip() or None,
-                "alter": int(alter) if alter is not None else vorhanden.get("alter"),
-                "created_at": vorhanden.get("created_at") or datetime.now(timezone.utc).isoformat()}
-        data[self._key(name)] = spec
-        self._save(data)
-        return spec
+        with JSON_WRITE_LOCK:
+            data = self._load()
+            # Name und Alter geben dem Mitarbeiter eine Identitaet: der Agent stellt
+            # sich damit vor und Tino kann ihn ansprechen wie einen Kollegen.
+            vorhanden = data.get(self._key(name), {})
+            spec = {**vorhanden, "name": name, "role": role, "skills": skills, "model": model,
+                    "person": (person or vorhanden.get("person") or "").strip() or None,
+                    "alter": int(alter) if alter is not None else vorhanden.get("alter"),
+                    "created_at": vorhanden.get("created_at") or datetime.now(timezone.utc).isoformat()}
+            data[self._key(name)] = spec
+            self._save(data)
+            return spec
 
     def delete(self, name: str) -> dict:
-        data = self._load()
-        if self._key(name) not in data:
-            raise KeyError(f"Kein Sub-Agent namens {name}.")
-        removed = data.pop(self._key(name))
-        self._save(data)
-        return {"name": removed["name"], "status": "entfernt"}
+        with JSON_WRITE_LOCK:
+            data = self._load()
+            if self._key(name) not in data:
+                raise KeyError(f"Kein Sub-Agent namens {name}.")
+            removed = data.pop(self._key(name))
+            self._save(data)
+            return {"name": removed["name"], "status": "entfernt"}
 
     def set_pausiert(self, name: str, pausiert: bool) -> dict:
         """Pausiert/entpausiert einen Mitarbeiter - kein Abbruch eines laufenden
@@ -92,10 +94,11 @@ class AgentRegistry:
         ``create()``: die validiert Pflichtfelder und wuerde bei jedem Aufruf
         z.B. das Modell zuruecksetzen, wenn es nicht mitgegeben wird.
         """
-        data = self._load()
-        key = self._key(name)
-        if key not in data:
-            raise KeyError(f"Kein Sub-Agent namens {name}.")
-        data[key]["pausiert"] = bool(pausiert)
-        self._save(data)
-        return {"name": data[key]["name"], "pausiert": data[key]["pausiert"]}
+        with JSON_WRITE_LOCK:
+            data = self._load()
+            key = self._key(name)
+            if key not in data:
+                raise KeyError(f"Kein Sub-Agent namens {name}.")
+            data[key]["pausiert"] = bool(pausiert)
+            self._save(data)
+            return {"name": data[key]["name"], "pausiert": data[key]["pausiert"]}

@@ -198,6 +198,14 @@ class AgentBuilder:
                   f"'projektleitung' (außer du bist selbst projektleitung) UND mit "
                   f"report_to_tino an Tino. Beides ist Pflicht, keine Option.")
         prompt += f"\n\n{BRAND_BRIEF}"
+        from services.team_availability import paused_names
+        pausiert = paused_names(svc)
+        if pausiert:
+            prompt += ("\n\nNICHT VERFUEGBARE KOLLEGEN (pausiert): " + ", ".join(pausiert)
+                       + ". Auftraege mit zwingender fehlender Zuarbeit als blockiert melden; "
+                       "keine eigenen Ersatztexte/-bilder, keine Platzhalter, keine unvollstaendige "
+                       "Vorlage als fertig ausgeben. Unabhaengige Auftraege duerfen weiterlaufen. "
+                       "Pausierte Kollegen niemals eigenmaechtig reaktivieren.")
         # Offene Aufträge: ohne diesen Block wusste niemand, dass etwas
         # bestellt war – 21 Läufe, 1 Vorlage, die Donnerstag-Bestellung
         # versickerte. Jetzt steht jede Schuld im Prompt.

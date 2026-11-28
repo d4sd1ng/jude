@@ -97,17 +97,20 @@ class ScraperService:
         if not self._robots_allowed(url):
             raise PermissionError("robots.txt untersagt den Abruf.")
         response = self._get(url, stream=True)
-        response.raise_for_status()
-        final_url = self._validate_url(response.url)
-        content_type = response.headers.get("content-type", "").lower()
-        if "text/html" not in content_type and "application/xhtml" not in content_type:
-            raise ValueError("Der Scraper verarbeitet aktuell öffentliche HTML-Seiten.")
-        chunks, size = [], 0
-        for chunk in response.iter_content(65536):
-            size += len(chunk)
-            if size > self.MAX_BYTES:
-                raise ValueError("Seite überschreitet das Größenlimit von 4 MB.")
-            chunks.append(chunk)
+        try:
+            response.raise_for_status()
+            final_url = self._validate_url(response.url)
+            content_type = response.headers.get("content-type", "").lower()
+            if "text/html" not in content_type and "application/xhtml" not in content_type:
+                raise ValueError("Der Scraper verarbeitet aktuell öffentliche HTML-Seiten.")
+            chunks, size = [], 0
+            for chunk in response.iter_content(65536):
+                size += len(chunk)
+                if size > self.MAX_BYTES:
+                    raise ValueError("Seite überschreitet das Größenlimit von 4 MB.")
+                chunks.append(chunk)
+        finally:
+            response.close()
         soup = BeautifulSoup(b"".join(chunks), "html.parser")
         # E-Mails zuerst sichern: mailto-Links UND sichtbarer Text, denn genau
         # hier lagen sie meist – im Footer neben Impressum/Datenschutz. Der

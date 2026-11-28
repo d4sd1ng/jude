@@ -138,7 +138,8 @@ class VoiceController:
         }
 
     def events(self, since: int = 0) -> dict:
-        items = [e for e in self._events if e["id"] > since]
+        snapshot = list(self._events)
+        items = [e for e in snapshot if e["id"] > since]
         last_id = items[-1]["id"] if items else since
         return {"events": items, "last_id": last_id, **self.status()}
 
@@ -263,8 +264,14 @@ class VoiceController:
     def _respond(self, text: str) -> None:
         self._set_state("denkt")
         self._emit("heard", text)
-        with self.agent_lock:
-            answer = self.agent.process_input(text)
+        try:
+            with self.agent_lock:
+                answer = self.agent.process_input(text)
+        except Exception as exc:
+            logger.warning("Verarbeitung des Sprachbefehls fehlgeschlagen: %s", type(exc).__name__)
+            self._emit("error", "Antwort konnte nicht erzeugt werden.")
+            self._set_state("aktiv")
+            return
         self._emit("answer", answer, model=self.agent.last_model)
         self._set_state("spricht")
         # Auch normale Antworten müssen abbrechbar sein (Ansage Tino) – vorher

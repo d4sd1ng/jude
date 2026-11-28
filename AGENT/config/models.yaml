@@ -11,9 +11,9 @@ models:
     # zugunsten von lokal, auch mit prefer_local:false.
     avg_latency_ms: 206000
     max_tokens: 4096
-    # 16384 liess auf der 8GB-Polaris-GPU nur 61% der Layer aufs GPU passen,
-    # Rest lief auf CPU (ollama ps, 01.09.2026). 8192 passt komplett ins VRAM.
-    context_length: 8192
+    # Arbeitsvertrag: keine Kontextkuerzung fuer Tempo/Kosten. Historische Messung
+    # bei 16384: 61% der Layer auf 8GB-Polaris-GPU (01.09.2026); Modellwahl statt Kuerzung.
+    context_length: 16384
     # Arbeitspferd der Werkzeug-/Teamlaeufe: 101 von 114 erfolgreichen Laeufen
     # der letzten 14 Tage (route_decisions, 02.09.2026). Bleibt dauerhaft im
     # VRAM, sonst kostet jede Anfrage nach 5 Minuten Pause 7,5 s Ladezeit.

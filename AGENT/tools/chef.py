@@ -163,6 +163,9 @@ def register_context(registry: ToolRegistry, router=None, **_kontext) -> None:
                 "du keinen neuen. Ist wirklich alles unabhaengige, laufende Arbeit, zuerst "
                 "einen mit auftrag_abbrechen schliessen oder abwarten, bis einer abgenommen ist.")
         a = buch.erteilen(agent, titel, beschreibung, str(faellig_am).strip() or None)
+        from services.team_availability import paused_spec
+        if sofort_starten and paused_spec(dienst, agent):
+            return {"auftrag": a, "hinweis": "Mitarbeiter pausiert; Auftrag bleibt offen, kein Start."}
         if sofort_starten:
             buch.status_setzen(a["id"], "in_arbeit")
             lauf = dienst.run(agent, f"AUFTRAG [{a['id']}]: {titel}\n{beschreibung}\n"
@@ -199,16 +202,24 @@ def register_context(registry: ToolRegistry, router=None, **_kontext) -> None:
         with connection() as db:
             laufend = {r["agent"] for r in db.execute(
                 "SELECT DISTINCT agent FROM agent_runs WHERE status='laufend'")}
+        from services.team_availability import paused_spec
+        dienst = SubAgentService(registry, router)
+        queue = ReviewQueue()
+        designer_pausiert = bool(paused_spec(dienst, "designer"))
         offen: dict[str, int] = {}
-        for row in ReviewQueue().agenten_mit_offenen_revisionen():
-            offen[row["agent"]] = offen.get(row["agent"], 0) + row["anzahl"]
+        for row in queue.agenten_mit_offenen_revisionen():
+            anzahl = row["anzahl"]
+            if designer_pausiert:
+                anzahl = sum(not queue.wartet_auf_layout(v)
+                             for v in queue.offene_revisionen(row["agent"]))
+            if anzahl:
+                offen[row["agent"]] = offen.get(row["agent"], 0) + anzahl
         with connection() as db:
             for row in db.execute(
                     "SELECT agent, COUNT(*) AS anzahl FROM confirmations "
                     "WHERE status='revision' AND agent!='' GROUP BY agent"):
                 offen[row["agent"]] = offen.get(row["agent"], 0) + row["anzahl"]
-        dienst = SubAgentService(registry, router)
-        bekannt = {a["name"] for a in dienst.list()}
+        bekannt = {a["name"] for a in dienst.list() if not a.get("pausiert")}
         # Obergrenze gleichzeitiger Laeufe aus diesem Tick: drei parallele
         # cloud_openai_terra-Aufrufe haben am 05.09.2026 das gesamte OpenAI-
         # Guthaben in ~3 Minuten verbraucht (Sperre bis Mitternacht). Wer hier
@@ -289,6 +300,17 @@ def register_context(registry: ToolRegistry, router=None, **_kontext) -> None:
         dienst = SubAgentService(registry, router)
         agenten = dienst.list()
         bekannt = {a["name"]: a for a in agenten}
+        from services.review import ReviewQueue
+        layout_queue = ReviewQueue() if bekannt.get("designer", {}).get("pausiert") else None
+
+        def bearbeitbar(auftrag: dict) -> bool:
+            if layout_queue is None or not auftrag.get("review_id"):
+                return True
+            try:
+                return not layout_queue.wartet_auf_layout(layout_queue.zeigen(auftrag["review_id"]))
+            except KeyError:
+                return True
+
         # Gleiche Obergrenze und Begruendung wie revisionen_nacharbeiten oben.
         MAX_GLEICHZEITIG = 1
 
@@ -344,7 +366,7 @@ def register_context(registry: ToolRegistry, router=None, **_kontext) -> None:
         for agent_name, spec in eintraege:
             if agent_name == SubAgentService.REDAKTEUR or spec.get("pausiert"):
                 continue
-            offen = buch.offene_fuer(agent_name)
+            offen = [a for a in buch.offene_fuer(agent_name) if bearbeitbar(a)]
             if not offen:
                 continue
             if agent_name in laufend:

@@ -1,5 +1,51 @@
 # Offene Punkte (todo.md)
 
+Stand: 28.11.2026. Historische Aufgaben aus August sind nicht automatisch
+offene Bestellungen; der lokale Auftragsbestand ist maßgeblich.
+
+## Repository-Konsolidierung und lokale Übernahme
+
+- [ ] Fix-Branch gegen den lokalen Arbeitsstand vergleichen und sämtliche
+  geänderten Python-Dateien kompilieren; gezielte Tests und vollständige
+  Regression ausführen. JavaScript-Syntax und GUI-Vorschau prüfen.
+- [ ] Lokale Laufzeitdaten bei gestoppttem Jude vollständig privat sichern.
+  Erst danach Git-Abgleich; kein reset --hard, kein ungeprüfter Stash,
+  keine Übernahme veralteter Rollen oder Scheduler-Aufgaben.
+- [ ] Lokale .env, Rollen, Pausen, Scheduler, model/task_registry-Konfiguration
+  und Agentenwissen mit dem neuen Code vergleichen, private Daten erhalten.
+- [ ] Prüfen: pausierter Rasmus wird weder periodisch noch aus der
+  Warteschlange gestartet; nach ausdrücklicher Reaktivierung wieder fällig.
+  Stefan darf unabhängige Aufgaben erledigen, blockierte Text-/Bild-Zuarbeit
+  bleibt offen. Keine eigenmächtige Wiederaktivierung von Heinz/Heike.
+- [ ] Kontext Qwen auf 16384 auch lokal übernehmen; aktuelle Hardware/
+  Provider-Latenz messen statt Modellparameter zu beschneiden.
+- [ ] Erst nach Regression und Abgleich verbleibende obsolete Branches löschen.
+
+## Sicherheit
+
+- [ ] Offengelegte oder potenziell offengelegte Schlüssel bei ihren Anbietern
+  widerrufen/rotieren und private .env aktualisieren. Keine Schlüssel im Chat.
+- [ ] Historie aller Branches/Tags/PR-Referenzen lokal auf sensible Dateien
+  prüfen. Historienbereinigung gesondert planen, weil Commit-Hashes,
+  Evaluationsreferenzen und lokale Klone betroffen sind. Keine ungeprüften
+  Force-Pushes. Nach Bereinigung GitHub-Caches/PR-Referenzen prüfen lassen.
+- [ ] Operative Austauschdateien und Markenvorlagen auf sensible Inhalte
+  prüfen; notwendige öffentliche Test-Fixtures explizit von Laufzeitdaten trennen.
+
+## Betrieb
+
+- [ ] Blockierte Aufträge und Revisionen anhand der lokalen DB verifizieren.
+- [ ] Provider-Verfügbarkeit, Kostenjournal und Scheduler im laufenden System
+  nachmessen. Historische Testberichte ersetzen keine neue Messung.
+- [ ] Historische Launch-/Content-Aufträge erst mit dem lokalen Auftragsbuch
+  abgleichen; keine alten Aufgaben automatisch neu erteilen.
+
+---
+
+## Historischer Aufgabenbestand (August; Status einzeln abgleichen)
+
+# Offene Punkte (todo.md)
+
 Stand: 16.08.2026. Erledigtes wird gestrichen und wandert ins decision_log.
 
 ## Kurzfristig (vor/zum Launch Montag 17.08.)

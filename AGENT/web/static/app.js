@@ -134,8 +134,7 @@ function confirmPayloadHtml(p){
   const kurz=p&&typeof p.path==='string'?`Datei: ${esc(p.path)} (${(p.content||'').length.toLocaleString('de-DE')} Zeichen)`:esc(s.slice(0,200))+'…';
   return `<p class="muted small">${kurz}</p><details><summary class=small>Volltext anzeigen</summary><pre class="auszug" style="max-height:40vh">${esc(s)}</pre></details>`;
 }
-function confirmHtmlBtn(payload){const vals=Object.values(payload||{});const html=vals.find(v=>typeof v==='string'&&(v.trimStart().toLowerCase().startsWith('<!doctype')||v.trimStart().startsWith('<html')||v.includes('<body')));if(!html)return '';const id='htmlprev_'+Math.random().toString(36).slice(2);window._htmlPreviews=window._htmlPreviews||{};window._htmlPreviews[id]=html;return ` <button onclick="openHtmlPreview('${id}')">Im Browser öffnen</button>`}
-window.openHtmlPreview=function(id){const html=window._htmlPreviews&&window._htmlPreviews[id];if(!html)return;const blob=new Blob([html],{type:'text/html'});const url=URL.createObjectURL(blob);window.open(url,'_blank','noopener')};
+function confirmationHtml(payload){return Object.values(payload||{}).find(v=>typeof v==='string'&&/^(?:<!doctype|<html)|<body/i.test(v.trimStart()))||''}
 // Eine notion_write-Bestätigung wie 'Bild-URL: /pfad/bild.png' zeigte bisher nur
 // den rohen Payload als Text - man musste dem Pfad blind vertrauen, um zu
 // bestätigen oder abzulehnen (06.09.2026: genau das führte dazu, dass ein
@@ -149,13 +148,14 @@ function _findeBildpfad(wert){
 }
 function confirmImageHtml(payload){const bild=_findeBildpfad(payload);return bild?`<img class="review-thumb" data-src="${esc(bild)}" alt="">`:''}
 let _confirmCache=[];
-async function loadConfirmations(){try{let d=await api('/api/confirmations');_confirmCache=d;$('#confirmations').innerHTML=d.map(c=>`<article class="card agentcard">${confirmImageHtml(c.payload)}<span class=eyebrow>${esc(c.action_type)}${c.agent?' · '+esc(c.agent):''}${c.runde>1?' · Runde '+c.runde:''}</span><h3>${esc(c.summary)}</h3>${confirmPayloadHtml(c.payload)}<div class=agentrun><button class=ghost onclick="openConfirmation('${c.id}')">Ansehen</button><button onclick="decide('${c.id}','approve')">Bestätigen</button> <input id="can_${c.id}" placeholder="Grund – nötig zum Ablehnen"><button onclick="decideReject('${c.id}')" style="background:#64748b">Ablehnen</button>${confirmHtmlBtn(c.payload)}</div></article>`).join('')||'<p>Keine offenen Bestätigungen.</p>';
+async function loadConfirmations(){try{let d=await api('/api/confirmations');_confirmCache=d;$('#confirmations').innerHTML=d.map(c=>`<article class="card agentcard">${confirmImageHtml(c.payload)}<span class=eyebrow>${esc(c.action_type)}${c.agent?' · '+esc(c.agent):''}${c.runde>1?' · Runde '+c.runde:''}</span><h3>${esc(c.summary)}</h3>${confirmPayloadHtml(c.payload)}<div class=agentrun><button class=ghost onclick="openConfirmation('${c.id}')">Ansehen</button><button onclick="decide('${c.id}','approve')">Bestätigen</button> <input id="can_${c.id}" placeholder="Grund – nötig zum Ablehnen"><button onclick="decideReject('${c.id}')" style="background:#64748b">Ablehnen</button></div></article>`).join('')||'<p>Keine offenen Bestätigungen.</p>';
 $('#confirmations').querySelectorAll('img.review-thumb[data-src]').forEach(async img=>{try{const r=await fetch(dateiUrl(img.dataset.src));if(!r.ok)return;img.src=URL.createObjectURL(await r.blob())}catch(e){}})}catch(e){toast(e.message)}}
 window.openConfirmation=async id=>{const c=_confirmCache.find(x=>x.id===id);if(!c)return toast('Bestätigung nicht mehr gefunden – Liste neu geladen?');
  $('#overlayTitle').textContent=c.summary||c.action_type||'';
  const bild=_findeBildpfad(c.payload);
  const tabs=[{name:'Details',html:`<p class=muted small>${esc(c.action_type)}${c.agent?' · '+esc(c.agent):''}${c.runde>1?' · Runde '+c.runde:''}</p><pre class="auszug" style="max-height:60vh">${esc(JSON.stringify(c.payload,null,2))}</pre>`}];
  if(bild)tabs.push(quelleTab(bild));
+ const html=confirmationHtml(c.payload);if(html)tabs.push({name:'HTML-Vorschau',html:`<iframe class="oviframe" sandbox="" srcdoc="${esc(html)}"></iframe>`});
  $('#overlayTabs').innerHTML=tabs.map((t,i)=>`<button class="${i?'ghost':''}" data-tab="${i}">${esc(t.name)}</button>`).join('');
  const zeig=async i=>{[...$('#overlayTabs').children].forEach((b,j)=>b.className=j==i?'':'ghost');
   const t=tabs[i];$('#overlayBody').innerHTML=t.html??await t.lazy().catch(e=>`<p>${esc(String(e))}</p>`)};
@@ -312,9 +312,7 @@ function quelleTab(p){const q=p.trim(),n=q.split('/').pop();
  if(/\.html?$/i.test(q))return{name:n,lazy:async()=>{
    const r=await fetch(dateiUrl(q));if(!r.ok)throw Error('Seite nicht ladbar ('+r.status+')');
    const roh=await r.text();
-   const burl=URL.createObjectURL(new Blob([roh],{type:'text/html'}));
-   return `<div style="margin-bottom:8px"><button onclick="window.open('${burl}','_blank','noopener')">Im Browser öffnen</button></div>`
-        + `<iframe class="oviframe" sandbox="" srcdoc="${esc(roh)}"></iframe>`
+   return `<iframe class="oviframe" sandbox="" srcdoc="${esc(roh)}"></iframe>`
         + `<details><summary class=small>Quelltext anzeigen</summary>`
         + `<pre class="auszug" style="max-height:60vh">${esc(roh)}</pre></details>`}};
  return{name:n,html:null,pfad:q}}
@@ -359,9 +357,9 @@ async function requestConfirmation(action_type,summary,payload){return api('/api
 function str(x){return typeof x==='string'?x:JSON.stringify(x)}function esc(x){return String(x??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}window.addEventListener('resize',()=>$('#loadMarket').click());
 // --- Sprachsteuerung ---------------------------------------------------------
 let voiceSince=0,voiceRunning=false;
-function voiceBadge(s){const el=$('#voiceState');const labels={aus:'Sprachsteuerung aus','wartet':`wartet auf „${s.wake_word}“`,'aufnahme':'hört zu…','denkt':'denkt nach…','spricht':'spricht…','aktiv':'aktiv – einfach sprechen','fehler':'Sprachfehler'};el.textContent=labels[s.state]||s.state;el.classList.toggle('on',!!s.running);const b=$('#voiceToggle');b.textContent=s.running?'🎙️ Stoppen':'🎙️ Sprachsteuerung';if(s.error)el.title=s.error}
+function voiceBadge(s){const el=$('#voiceState');if(!el)return;const labels={aus:'Sprachsteuerung aus','wartet':`wartet auf „${s.wake_word}“`,'aufnahme':'hört zu…','denkt':'denkt nach…','spricht':'spricht…','aktiv':'aktiv – einfach sprechen','fehler':'Sprachfehler'};el.textContent=labels[s.state]||s.state;el.classList.toggle('on',!!s.running);const b=$('#voiceToggle');if(b)b.textContent=s.running?'🎙️ Stoppen':'🎙️ Sprachsteuerung';el.title=s.error||''}
 async function pollVoice(){try{const d=await api(`/api/voice/events?since=${voiceSince}`);voiceSince=d.last_id;voiceRunning=d.running;voiceBadge(d);let added=false;for(const e of d.events){if(e.kind==='heard'){$('#chat').innerHTML+=`<div class="message user">🎙️ ${esc(e.text)}</div>`;added=true}else if(e.kind==='answer'){$('#chat').innerHTML+=`<div class=message>${esc(e.text)}<small> · ${esc(e.model||'Sprachantwort')}</small></div>`;added=true;noteModel(e.model)}else if(e.kind==='error'||e.kind==='warning'){toast(e.text)}}if(added){const c=$('#chat');c.scrollTop=c.scrollHeight}}catch(e){/* Server evtl. nicht erreichbar – nächster Versuch */}finally{setTimeout(pollVoice,voiceRunning?1200:4000)}}
-$('#voiceToggle').onclick=async()=>{const b=$('#voiceToggle');b.disabled=true;try{const s=voiceRunning?await api('/api/voice/stop',{method:'POST'}):await api('/api/voice/start',{method:'POST'});voiceRunning=s.running;voiceBadge(s);toast(s.running?'Sprachsteuerung gestartet':'Sprachsteuerung gestoppt')}catch(e){toast(e.message)}finally{b.disabled=false}};
+if($('#voiceToggle'))$('#voiceToggle').onclick=async()=>{const b=$('#voiceToggle');b.disabled=true;try{const s=voiceRunning?await api('/api/voice/stop',{method:'POST'}):await api('/api/voice/start',{method:'POST'});voiceRunning=s.running;voiceBadge(s);toast(s.running?'Sprachsteuerung gestartet':'Sprachsteuerung gestoppt')}catch(e){toast(e.message)}finally{b.disabled=false}};
 pollVoice();
 
 // --- Cockpit -----------------------------------------------------------------
@@ -463,7 +461,7 @@ $('#loadAgents')&&($('#loadAgents').onclick=loadAgents);
 // --- System: Health, Aufgaben, Sicherungen ----------------------------------
 function healthHTML(h){const badge=h.status==='ok'?'<span class=now>OK</span>':'<span class=fc>DEGRADED</span>';const o=h.ollama||{};const d=h.disk||{};return `<p>Status: ${badge} · Ollama: ${o.reachable?'erreichbar':'weg'} (${h.models_installed} Modelle) · Disk frei: ${d.free_gb} GB (${d.used_percent}% belegt) · DB: ${h.database?.ok?'ok':'Fehler'} · Mikrofon: ${h.microphone?.available?'ja':'nein'} · Wake-Word: ${h.wakeword?.trained_model_present?'trainiert':'—'}</p>`+(h.recent_errors?.length?`<p class=muted>Letzte Fehler: ${h.recent_errors.map(e=>esc(e.what)).slice(0,3).join(' · ')}</p>`:'')}
 async function loadSystem(){try{const h=await api('/api/health');$('#healthPanel').innerHTML=healthHTML(h)}catch(e){$('#healthPanel').textContent=e.message}
-  try{const d=await api('/api/tasks');$('#taskList').innerHTML=(d.tasks||[]).map(t=>`<div class=source><b>${esc(t.name)}</b> · ${esc(t.action_type)} · ${t.schedule.type==='daily'?('täglich '+t.schedule.at):('alle '+t.schedule.every_minutes+' min')} <button onclick="delTask('${t.id}')" style="background:#64748b">✕</button></div>`).join('')||'<p class=muted>Keine Aufgaben.</p>'}catch(e){}
+  try{const d=await api('/api/tasks');$('#taskList').innerHTML=(d.tasks||[]).map(t=>`<div class=source><b>${esc(t.name)}</b> · ${esc(t.action_type)} · ${t.schedule.type==='daily'?('täglich '+t.schedule.at):('alle '+t.schedule.every_minutes+' min')}${t.enabled===false?' · deaktiviert':t.blockiert_durch_pause?' · wartet (pausiert: '+esc(t.blockiert_durch_pause)+')':''} <button onclick="delTask('${t.id}')" style="background:#64748b">✕</button></div>`).join('')||'<p class=muted>Keine Aufgaben.</p>'}catch(e){}
   try{const b=await api('/api/backups');$('#backupList').innerHTML=(b.backups||[]).map(x=>`<div class=source>${esc(x.archive)} · ${(x.size_bytes/1024).toFixed(0)} KB · ${new Date(x.modified).toLocaleString('de-DE')}</div>`).join('')||'<p class=muted>Noch keine Sicherung.</p>'}catch(e){}}
 $('#loadSystem')&&($('#loadSystem').onclick=loadSystem);
 $('#taskForm')&&($('#taskForm').onsubmit=async e=>{e.preventDefault();const p={name:$('#taskName').value,action_type:$('#taskAction').value,prompt:$('#taskPrompt').value||null};const at=$('#taskAt').value.trim(),every=$('#taskEvery').value.trim();if(at)p.at=at;else if(every)p.every_minutes=+every;else return toast('HH:MM oder Minuten angeben');try{await api('/api/tasks',{method:'POST',body:JSON.stringify(p)});$('#taskName').value='';toast('Aufgabe angelegt');loadSystem()}catch(x){toast(x.message)}});
