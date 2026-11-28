@@ -66,6 +66,11 @@ class ToolFactory:
             # Modell las die Quittung als naechsten Hinweis und schickte sie
             # weiter (gemessen 05.09.2026: social 93x inform_colleague in
             # einem Tag, content 74x). Quittung ist jetzt ein Endzustand.
+            if ziel.get("pausiert"):
+                return {"zugestellt": True, "an": ziel.get("person") or ziel["name"],
+                        "status": "wartet_auf_reaktivierung",
+                        "erledigt": "Hinweis gespeichert, Mitarbeiter pausiert. "
+                                    "Keine Zuarbeit erfolgt. Nicht erneut zustellen."}
             return {"zugestellt": True, "an": ziel.get("person") or ziel["name"],
                     "erledigt": "Zustellung abgeschlossen. Nicht wiederholen, "
                                 "nichts daran weitermelden."}
@@ -107,6 +112,11 @@ class ToolFactory:
 
         def beauftragen(auftrag: str, laenge: str = "mittel", ton: str = "sachlich",
                         lead: str = "", branche: str = "", taetigkeit: str = "", kanal: str = "") -> str | dict:
+            from services.team_availability import paused_spec
+            if paused_spec(svc, svc.REDAKTEUR):
+                raise ValueError("Zuarbeit blockiert: Heinz (redakteur) ist pausiert. "
+                                 "Kein Text erzeugt; Auftrag offen lassen und Blocker melden. "
+                                 "Nicht selbst texten oder erneut beauftragen.")
             grenzen = {"kurz": "hoechstens 200 Zeichen", "mittel": "150 bis 250 Woerter",
                        "lang": "500 bis 900 Woerter"}
             # Der Empfaengerbezug trennt einen brauchbaren von einem beliebigen
@@ -140,9 +150,9 @@ class ToolFactory:
                 "Erklaerung, keine Rueckfrage.\n\n"
                 f"Was gebraucht wird: {auftrag}"))
             text = str(ergebnis.get("answer") or "").strip()
-            if not text:
-                return ("Heinz hat keinen Text geliefert (Status: "
-                        f"{ergebnis.get('status')}). Versuche es mit einem genaueren Auftrag.")
+            if ergebnis.get("status") != "abgeschlossen" or not text:
+                raise RuntimeError(f"Heinz hat keinen verwendbaren Text geliefert "
+                                   f"(Status: {ergebnis.get('status')}). Auftrag bleibt offen.")
             if fehlt:
                 hinweis = ("Dein Auftrag enthielt "
                            + ", ".join(fehlt) + " nicht. Der Text ist dadurch allgemeiner "

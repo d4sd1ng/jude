@@ -229,7 +229,18 @@ class ReviewQueue:
             pass
         return result
 
-    def revision(self, review_id: str, anmerkung: str, akteur: str = "") -> dict:
+    def wartet_auf_layout(self, vorlage: dict) -> bool:
+        """Erkennt reine Layout-Wartefaelle, nicht allgemeine Textrevisionen."""
+        if vorlage.get("status", "revision") != "revision":
+            return False
+        if not str(vorlage.get("anmerkung") or "").startswith("Jude: Kein Bild/Layout vorhanden:"):
+            return False
+        titel = str(vorlage.get("titel") or "").strip().casefold()
+        return not any(g["agent"] == "designer" and g["titel"].strip().casefold() == titel
+                       for g in self.liste(status="alle", art="grafik", limit=200))
+
+    def revision(self, review_id: str, anmerkung: str, akteur: str = "",
+                 *, sofort_nachfassen: bool = True) -> dict:
         """Zurück an den Mitarbeiter. Die Anmerkung ist Pflicht — ohne sie weiß
         er nicht, was zu ändern ist, und liefert dasselbe noch einmal."""
         if not str(anmerkung).strip():
@@ -245,7 +256,7 @@ class ReviewQueue:
         try:
             from services.scheduler import SchedulerService
             sched = SchedulerService.aktuelle()
-            if sched is not None:
+            if sched is not None and sofort_nachfassen:
                 sched.dispatch_now(result["agent"],
                                    "Du hast eine offene Revision - siehe oben im Systemprompt. "
                                    "Arbeite sie ab, bevor du etwas Neues beginnst.")

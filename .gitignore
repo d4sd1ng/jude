@@ -26,3 +26,16 @@ austausch/data/jude.db
 austausch/data/jude.db-shm
 austausch/data/jude.db-wal
 .claude/worktrees/
+
+# Private Laufzeitdaten; nicht mit Quellcode abgleichen.
+/data/*
+!/data/marke/
+!/data/marke/**
+/austausch/data/
+/austausch/vom-team/
+/austausch/freigegeben/
+/images/
+/test-data/
+/test-repos/
+.env.*
+!.env.example

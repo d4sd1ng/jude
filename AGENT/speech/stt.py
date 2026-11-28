@@ -7,6 +7,7 @@ import re
 import time
 from collections import deque
 from functools import lru_cache
+from pathlib import Path
 
 import logging
 
@@ -31,8 +32,11 @@ def _model():
         default_dir = MODELS_DIR / "whisper-small"
     default = str(default_dir)
     configured = os.getenv("WHISPER_MODEL", default)
-    if configured == default and not os.path.isfile(os.path.join(default, "model.bin")):
-        raise RuntimeError("Lokales Whisper-Modell fehlt oder ist unvollständig: " + default)
+    cfg_path = Path(configured).expanduser()
+    if cfg_path.is_absolute() or cfg_path.is_dir() or configured.startswith(("./", "../", "~")):
+        if not (cfg_path / "model.bin").is_file():
+            raise RuntimeError("Lokales Whisper-Modell fehlt oder ist unvollständig: " + str(cfg_path))
+        configured = str(cfg_path)
     return WhisperModel(configured, device=os.getenv("WHISPER_DEVICE", "cpu"), compute_type="int8")
 
 

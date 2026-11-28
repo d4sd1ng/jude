@@ -2,6 +2,53 @@
 
 Neueste zuerst. Jede Zeile: Datum · Entscheidung · Begründung/Messwert.
 
+## 2026-11-28
+
+- PR #11 mit Merge-Commit f2b3ad5 in main aufgenommen; #10/#9 enthalten,
+  #7 ohne zusätzliche Dateiänderungen. Alte Branches vor lokalem Abgleich
+  behalten. Mike-Evaluationsdaten und neuere main-Commits bleiben erhalten.
+- Pausenstatus gilt am Scheduler-Eingang und unmittelbar vor Ausführung
+  sowie beim Sofort-Dispatch. Kein Fehlversuch und kein last_run bei Pause.
+  Pausenstatus bleibt bei Rollen-Updates erhalten; keine automatische
+  Reaktivierung. Hinweise an pausierte Kollegen sind gespeicherte Hinweise,
+  keine erledigte Zuarbeit; blockierter Redakteur liefert keinen Ersatztext.
+  Wartende Bildrevisionen werden bei pausiertem Designer nicht erneut
+  automatisch gestartet.
+- Qwen-Kontext 16384 wiederhergestellt (Arbeitsvertrag, vorher 8192).
+  Keine Aussage zur neuen Laufzeit ohne aktuelle Messung.
+- Relevante ältere Fixes auf modularen Code übertragen: atomare JSON-
+  Speicherung, Sprachfehlerbehandlung, Pfadvalidierung, Ressourcenschluss,
+  isolierte HTML-Vorschau. Domainweiter robots.txt-Entscheidungscache aus
+  #4 nicht übernommen: Zulässigkeit hängt vom URL-Pfad ab.
+- Private Laufzeitdaten aus dem aktuellen Quellbaum trennen. Vor lokalem
+  Abgleich vollständige private Sicherung erforderlich; die Git-Historie
+  wird hierdurch NICHT bereinigt. Schlüsselrotation und koordinierte
+  Historienbereinigung bleiben ein eigener Sicherheitsschritt.
+- Vier isolierte Tests der Pausen- und JSON-Helfer bestanden; JavaScript
+  syntaktisch geprüft. Vollständige lokale Regression und Laufzeitabgleich
+  bleiben verbindlich.
+
+## 2026-09-13
+
+- PR #11: Provider-Sperren über Neustarts, Notion-Race-Korrektur,
+  Bild-/Layout-Gate, faire Auftragsverteilung, vollständige Such-URLs,
+  Bildkosten-Erfassung und begrenzte Parallelität; historischer
+  Testbericht am Branch-HEAD: 144 bestandene Tests.
+
+## 2026-09-11
+
+- AIRouter und TaskRegistry: aufgabenbezogene Modellketten statt einer
+  gemeinsamen Eskalationskette. Explizite Werkzeuganforderungen; Chat
+  behält eigene Auswahl. Refactoring Team und Web-API; Quality Gates
+  und Dispatch korrigiert (PR #10).
+
+## 2026-09-04
+
+- Aktive Qualitätsprüfung durch Renate statt automatischer LLM-Freigabe
+  durch Jude. Mechanische Gates bleiben Pflicht. Keine automatische
+  Freigabe nur wegen einer hohen Revisionsrunde. Ollama-Cloud-Umstellung,
+  FIFO-Scheduler und getrennte Kosten-/Provider-Überwachung (PR #7/#8).
+
 ## 2026-08-16
 
 - **Workflow v2 eingeführt** (Commit aef3ad9): Auftragsbuch mit Lebenszyklus,

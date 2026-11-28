@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.paths import DATA_DIR
+from core.json_store import JSON_WRITE_LOCK, atomic_write_json
 
 
 class FeedbackStore:
@@ -51,8 +52,7 @@ class FeedbackStore:
 
     @staticmethod
     def _schreiben(pfad: Path, eintraege: list[dict]) -> None:
-        pfad.parent.mkdir(parents=True, exist_ok=True)
-        pfad.write_text(json.dumps(eintraege, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_json(pfad, eintraege)
 
     @staticmethod
     def _kern(text: str) -> str:
@@ -64,23 +64,24 @@ class FeedbackStore:
         """Gemeinsamer Kern von lehre_merken/lob_merken: gleiche Kernaussage
         zaehlt mit statt eine neue Zeile anzulegen, sortiert nach Haeufigkeit/
         Aktualitaet, auf ``obergrenze`` gekappt."""
-        kern = self._kern(text)
-        eintraege = self._lesen(pfad)
-        for eintrag in eintraege:
-            if eintrag.get("kern") == kern:
-                eintrag["anzahl"] = int(eintrag.get("anzahl", 1)) + 1
-                eintrag["zuletzt"] = datetime.now(timezone.utc).isoformat()
-                if bei_dritter_wiederholung and int(eintrag.get("anzahl", 1)) == 3:
-                    bei_dritter_wiederholung(eintrag)
-                break
-        else:
-            eintraege.append({"kern": kern, "text": text[:400], "quelle": quelle,
-                              "anzahl": 1,
-                              "zuletzt": datetime.now(timezone.utc).isoformat()})
-        eintraege.sort(key=lambda e: (-int(e.get("anzahl", 1)), e.get("zuletzt", "")))
-        eintraege = eintraege[:obergrenze]
-        self._schreiben(pfad, eintraege)
-        return {"gemerkt": True, "gesamt": len(eintraege)}
+        with JSON_WRITE_LOCK:
+            kern = self._kern(text)
+            eintraege = self._lesen(pfad)
+            for eintrag in eintraege:
+                if eintrag.get("kern") == kern:
+                    eintrag["anzahl"] = int(eintrag.get("anzahl", 1)) + 1
+                    eintrag["zuletzt"] = datetime.now(timezone.utc).isoformat()
+                    if bei_dritter_wiederholung and int(eintrag.get("anzahl", 1)) == 3:
+                        bei_dritter_wiederholung(eintrag)
+                    break
+            else:
+                eintraege.append({"kern": kern, "text": text[:400], "quelle": quelle,
+                                  "anzahl": 1,
+                                  "zuletzt": datetime.now(timezone.utc).isoformat()})
+            eintraege.sort(key=lambda e: (-int(e.get("anzahl", 1)), e.get("zuletzt", "")))
+            eintraege = eintraege[:obergrenze]
+            self._schreiben(pfad, eintraege)
+            return {"gemerkt": True, "gesamt": len(eintraege)}
 
     # ------------------------------------------------------- Notizen (notes)
 
@@ -106,33 +107,35 @@ class FeedbackStore:
             raise ValueError("Stoerungen gehoeren nicht ins Gedaechtnis, sondern in die "
                              "Antwort des Laufs. Halte hier nur Ergebnisse fest "
                              "(z. B. 'Firma X, Adresse Y aus dem Impressum').")
-        pfad = self._pfad("sub_agent_memory", name)
-        items = self._lesen(pfad)
-        # Keine Dopplung derselben Notiz: ohne diesen Abgleich haeufte sich
-        # eine falsche, seit Tagen ueberholte Erkenntnis endlos an - gemessen
-        # 07.09.2026, "NOTION_DB_SOCIAL fehlt in .env" (real am 03.09., seitdem
-        # behoben) stand 27x unter den letzten 40 Notizen und verdraengte
-        # damit fast alles andere aus dem Systemprompt. lehre_merken/
-        # lob_merken fassen gleichlautende Eintraege laengst zusammen - hier
-        # fehlte dieselbe Regel bisher komplett. Exakter Textvergleich statt
-        # 'kern'-Normalisierung wie dort, damit die bestehende Form
-        # {"note":..., "created_at":...} (von _build_agent gelesen) unveraendert
-        # bleibt - nur die aelteste doppelte Zeile wird ersetzt statt eine neue
-        # anzuhaengen.
-        kern = note.casefold().strip()
-        vorhanden = next((item for item in items if item.get("note", "").casefold().strip() == kern), None)
-        if vorhanden is not None:
-            items.remove(vorhanden)
-        items.append({"note": note[:800], "created_at": datetime.now(timezone.utc).isoformat()})
-        items = items[-self.MAX_NOTES:]
-        self._schreiben(pfad, items)
-        return {"agent": name, "gespeichert": note[:120], "notizen_gesamt": len(items)}
+        with JSON_WRITE_LOCK:
+            pfad = self._pfad("sub_agent_memory", name)
+            items = self._lesen(pfad)
+            # Keine Dopplung derselben Notiz: ohne diesen Abgleich haeufte sich
+            # eine falsche, seit Tagen ueberholte Erkenntnis endlos an - gemessen
+            # 07.09.2026, "NOTION_DB_SOCIAL fehlt in .env" (real am 03.09., seitdem
+            # behoben) stand 27x unter den letzten 40 Notizen und verdraengte
+            # damit fast alles andere aus dem Systemprompt. lehre_merken/
+            # lob_merken fassen gleichlautende Eintraege laengst zusammen - hier
+            # fehlte dieselbe Regel bisher komplett. Exakter Textvergleich statt
+            # 'kern'-Normalisierung wie dort, damit die bestehende Form
+            # {"note":..., "created_at":...} (von _build_agent gelesen) unveraendert
+            # bleibt - nur die aelteste doppelte Zeile wird ersetzt statt eine neue
+            # anzuhaengen.
+            kern = note.casefold().strip()
+            vorhanden = next((item for item in items if item.get("note", "").casefold().strip() == kern), None)
+            if vorhanden is not None:
+                items.remove(vorhanden)
+            items.append({"note": note[:800], "created_at": datetime.now(timezone.utc).isoformat()})
+            items = items[-self.MAX_NOTES:]
+            self._schreiben(pfad, items)
+            return {"agent": name, "gespeichert": note[:120], "notizen_gesamt": len(items)}
 
     def forget_notes(self, name: str) -> dict:
-        pfad = self._pfad("sub_agent_memory", name)
-        removed = len(self._lesen(pfad))
-        pfad.unlink(missing_ok=True)
-        return {"agent": name, "geloescht": removed}
+        with JSON_WRITE_LOCK:
+            pfad = self._pfad("sub_agent_memory", name)
+            removed = len(self._lesen(pfad))
+            pfad.unlink(missing_ok=True)
+            return {"agent": name, "geloescht": removed}
 
     # --------------------------------------------------- Beanstandungen (lehren)
 
@@ -176,10 +179,11 @@ class FeedbackStore:
         return {"gemerkt": True, "lehren_gesamt": ergebnis["gesamt"]}
 
     def forget_lehren(self, name: str) -> dict:
-        pfad = self._pfad("sub_agent_lessons", name)
-        weg = len(self._lesen(pfad))
-        pfad.unlink(missing_ok=True)
-        return {"agent": name, "geloescht": weg}
+        with JSON_WRITE_LOCK:
+            pfad = self._pfad("sub_agent_lessons", name)
+            weg = len(self._lesen(pfad))
+            pfad.unlink(missing_ok=True)
+            return {"agent": name, "geloescht": weg}
 
     # --------------------------------------------------------------- Lob
 
@@ -200,7 +204,8 @@ class FeedbackStore:
         return {"gemerkt": True, "lob_gesamt": ergebnis["gesamt"]}
 
     def forget_lob(self, name: str) -> dict:
-        pfad = self._pfad("sub_agent_lob", name)
-        weg = len(self._lesen(pfad))
-        pfad.unlink(missing_ok=True)
-        return {"agent": name, "geloescht": weg}
+        with JSON_WRITE_LOCK:
+            pfad = self._pfad("sub_agent_lob", name)
+            weg = len(self._lesen(pfad))
+            pfad.unlink(missing_ok=True)
+            return {"agent": name, "geloescht": weg}

@@ -1,72 +1,69 @@
 # Projekt-Überblick: Jude
 
-Stand: 16.08.2026
+Stand: 28.11.2026 (Repository-Konsolidierung; lokaler Laufzeitstand separat).
 
-## Was Jude ist
+Jude ist ein lokaler, deutschsprachiger KI-Assistent mit FastAPI-Web-GUI
+(Standardport 8765), Desktop/CLI, Sprachsteuerung (Whisper/Piper, eigene
+Weck- und Schlafphrase), persistentem Gedächtnis und einem Team spezialisierter
+Mitarbeiter für Nurovelle. Externe Dienste werden nur bei vorhandener
+Konfiguration genutzt. Lokaler und Cloud-Betrieb sind zu unterscheiden.
 
-Jude ist Tinos lokaler, deutschsprachiger KI-Assistent mit Web-GUI (FastAPI,
-Port 8765), Sprachsteuerung (Wake-Word „Jude angetreten" / Schlafwort „Jude
-Zapfenstreich", Whisper-Erkennung + Piper-Stimme) und einem Team benannter
-Sub-Agenten („Mitarbeiter"), das Content und Zuarbeit für die Marke
-**Nurovelle** produziert (später zusätzlich Politara).
+## Architektur
 
-## Verzeichnisse (alles in EINEM Projektordner)
+- `AGENT/core/`: Agent, ToolRegistry, ModelRouter, AIRouter, TaskRegistry,
+  zentrale Pfadauflösung in paths.py.
+- `AGENT/config/models.yaml`: Modellkatalog, Kosten, Provider und Fallbacks.
+  `task_registry.yaml` definiert getrennte Ketten für Chat, Routine, Text,
+  Qualitätsentscheidung, Engineering und Datenanalyse.
+- `AGENT/services/team.py`: Fassade; Registry, Builder, Runner, Feedback,
+  Tools und ContentGate sind getrennte Module. Scheduler: begrenzte FIFO-
+  Hintergrundausführung, Wiederholungen, laufende IDs und Sofort-Dispatch.
+- `services/auftraege.py`, `services/review.py`, `services/confirmations.py`:
+  Aufträge, fachliche Abnahme und separate Aktionsbestätigung.
+- `AGENT/web/routes/` und `web/static/`: API und Cockpit; Vorschau in
+  isolierten Frames. `speech/`: lokales Wakeword, STT und TTS.
+- Weitere Dienste: Notion, Recherche, Dokumentwissen/RAG, OCR, E-Mail,
+  Bilder, Coding, Wetter, Systemüberwachung, Backup.
 
-| Pfad | Inhalt |
-|---|---|
-| `AGENT/` | Kompletter Code (main.py, core/, services/, speech/, tools/, web/) |
-| `data/` | Laufzeitdaten: jude.db (SQLite), logs/, sub_agents.json, Kontingent |
-| `models/`, `images/`, `backups/`, `tmp/` | Modelle, Bilder, Sicherungen, Werkstatt |
-| `austausch/` | Datei-Austausch Tino ↔ Team: `an-team/` (inkl. `vorlagen/`), `vom-team/`, `freigegeben/` |
-| `project_files/` | Diese Governance-Dokumente |
+## Team und Arbeitsfluss
 
-Pfadauflösung zentral in `AGENT/core/paths.py` (`JUDE_DIR` = Projektstamm,
-läuft unter Debian und Windows). Niemals absolute Pfade in Code außerhalb
-dieser Datei.
+Elf Rollen im bekannten Konfigurationsstand: engineer (Joana), outreach
+(Bernd), scraper (Rasmus), designer (Heike), sequencer (Tom), leadmanager
+(Frieda), content (Stefan), social (Mike), redakteur (Heinz),
+projektleitung (Renate), analyst (Frank). Die tatsächlichen aktiven Rollen,
+Modelle und Pausen werden aus der lokalen Laufzeitdatei
+`data/sub_agents.json` gelesen; sie sind keine festen Repository-Defaults.
 
-## Das Team (sub_agents.json)
+Rasmus/Frank recherchieren, Renate priorisiert und entscheidet über die
+Qualität, Heinz liefert Text-Zuarbeit, Heike gestaltet, Mike/Stefan
+koordinieren und reichen die beauftragten Erzeugnisse ein. Ein Auftrag bleibt
+offen, wenn zwingende Zuarbeit fehlt. Pausen gelten auch für Scheduler- und
+Sofort-Dispatch; sie werden nicht automatisch aufgehoben.
 
-12 Mitarbeiter mit Person, Rolle, Skills und Modell — u. a. Joana (engineer),
-Bernd (outreach), Rasmus (scraper), Heike (designer, Bildgenerierung),
-Tom (sequencer), Frieda (leadmanager), Stefan (content), Mike (social),
-**Heinz (redakteur — schreibt alle Texte, läuft über Groq)**, Klaus
-(beobachter), Renate (projektleitung), **Frank (analyst — Content-Scores:
-Aufmerksamkeit/Conversion 0–100)**.
+Auftrag → Bearbeitung → Vorlage → deterministische Gates → aktive
+Qualitätsprüfung durch Renate → Benutzerabnahme oder Revision.
+Keine automatische Veröffentlichung; keine automatische Freigabe nur wegen
+einer hohen Revisionsrunde. Text-only und Layout-/Bildpflicht unterscheiden.
 
-Team-Arbeitsmodell: **Claude Haiku 4.5** (werkzeugfähig, Sekunden statt
-Minuten, ~1,5–11 Cent/Lauf). Heinz/Chefprüfung: **Groq gpt-oss-120b**
-(kostenlos). Judes eigener Chat: lokales dolphin3; qwen3 lokal als Fallback.
+## Betrieb und Daten
 
-## Workflow (v2, seit 16.08.)
+Modelle: lokale Ollama-Modelle und konfigurierte Cloud-Provider. Modellwahl
+nach Aufgabentyp, Werkzeugfähigkeit, Verfügbarkeit und Budget; keine
+Kontextkürzung zur Beschleunigung. Gemessene historische Werte sind keine
+aktuellen Provider- oder Hardwarezusagen. Qwen-Kontext wieder 16384.
 
-```
-Tino/Jude: auftrag_erteilen ──▶ Auftragsbuch (offen → in_arbeit)
-   Mitarbeiter-Lauf (Haiku) ──▶ submit_for_review(auftrag_id) → vorgelegt
-   Chefprüfung (Jude, max 2 Revisionen, kennt Auftrag+Fakten+Verlauf)
-      ├─ FREIGABE ────────────▶ Abnahme bei Tino (GUI System-Tab / Chat)
-      ├─ REVISION ────────────▶ zurück an Mitarbeiter (Historie in `verlauf`)
-      └─ ab Runde 3 ──────────▶ Freigabe „mit Vorbehalt" – Tino entscheidet
-   Auftragswächter (stündlich) fasst Überfälliges nach
-   Briefing/GUI melden: „X Vorlagen zur Abnahme, Y Aufträge überfällig"
-```
+`data/` (außer bestehenden Markenvorlagen), `models/`, `backups/`,
+`images/` und operative Austauschdaten bleiben lokal/private Laufzeitdaten.
+Beim Abgleich vor jedem Pull oder Merge sichern: .env, SQLite samt WAL/SHM,
+Mitarbeiterrollen, Scheduler, Agentengedächtnisse, Logs und Vorlagen.
+Eine frische Installation benötigt eine private Konfigurationssicherung.
+Code und Laufzeitdaten nicht gegenseitig überschreiben.
 
-3× dieselbe Beanstandung → automatischer Auftrag „Prompt-Diagnose" an die
-Projektleitung; Rollen ändert ausschließlich Tino (`rolle_aktualisieren`
-mit Bestätigungs-Gate).
+## Entwicklungsstand
 
-## Marken & Content
-
-- **Nurovelle** — KI-Systeme für den Mittelstand. Einstieg immer die
-  kostenlose KI-Potenzialanalyse (nurovelle.de/analyse.html). Stil: mattes
-  Schwarz, Gold + Dunkelgrün, „teure Manufaktur", kein Werbedeutsch.
-- Strategie/Kalender/Monetarisierung: `austausch/an-team/*.md` (4-Wochen-
-  Wellen-Modell, 15 Slots/Woche; ab Woche 5 zusätzlich 4 Shorts + 2 Longs).
-- Design-Referenzen: `austausch/an-team/vorlagen/` + Stilbeschreibung
-  (Cradermind/Nexora sind rein visuelle Vorlagen — Themen nie übernehmen).
-
-## Externe Abhängigkeiten
-
-Anthropic (Team-Läufe, Caching aktiv), Groq (Heinz/Prüfung, Tageskontingent
-mit UTC-Reset), OpenAI (Bilder; Responses-API; zeitweise 429), Ollama lokal
-(dolphin3, qwen3, whisper, nomic-embed), Notion (Leads/Content-Ablage),
-DWD/RainViewer (Radar), MT5 (Trading-Demo).
+PR #11 wurde mit Merge-Commit f2b3ad5 in main integriert. #10 und #9 sind
+inhaltlich enthalten, #7 bringt keine zusätzlichen Dateiänderungen.
+Die Mike-Evaluation unter evaluation/mike/v1 bleibt unverändert.
+Die Konsolidierung portiert verbleibende relevante Korrekturen aus
+#4/#6, aktualisiert die Pausenlogik und trennt Laufzeitdaten vom Code.
+Der lokale Stand und eine vollständige Regression sind separat zu prüfen.

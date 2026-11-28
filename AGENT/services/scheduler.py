@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.paths import DATA_DIR
 from services.notifications import NotificationService
+from services.team_availability import delegation_pause_blocker, paused_spec
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,8 @@ class SchedulerService:
         in ``_letzter_dispatch`` gefuehrt - unabhaengig davon, wie lange der
         jeweilige Agentenlauf selbst gedauert hat.
         """
+        if paused_spec(getattr(self.agent, "team", None), agent_name):
+            return False
         from services.database import connection
         with connection() as db:
             laufend = db.execute(
@@ -206,6 +209,9 @@ class SchedulerService:
         return str(ergebnis)[:2000]
 
     def _verarbeite(self, task: dict) -> None:
+        # Die Pause kann erst nach dem Einreihen gesetzt worden sein.
+        if delegation_pause_blocker(getattr(self.agent, "team", None), task):
+            return
         fehler = None
         begonnen = datetime.now(timezone.utc)
         logger.info("Scheduler: '%s' (%s) startet.", task.get("name", task["id"]), task.get("tool"))
@@ -245,7 +251,12 @@ class SchedulerService:
     # ---------------------------------------------------------------- API
 
     def list(self) -> list[dict]:
-        return sorted(self._load().values(), key=lambda t: t.get("created_at", ""))
+        tasks = sorted(self._load().values(), key=lambda t: t.get("created_at", ""))
+        for task in tasks:
+            blocker = delegation_pause_blocker(getattr(self.agent, "team", None), task)
+            if task.get("enabled", True) and blocker:
+                task["blockiert_durch_pause"] = blocker
+        return tasks
 
     def create(self, name: str, action_type: str, *, at: str | None = None,
                every_minutes: int | None = None, prompt: str | None = None,
@@ -435,6 +446,9 @@ class SchedulerService:
         fired = []
         for task in self.list():
             if not self._is_due(task, now):
+                continue
+            if delegation_pause_blocker(getattr(self.agent, "team", None), task):
+                # Kein Lauf, kein Fehler und kein last_run: nach Freigabe wieder faellig.
                 continue
             try:
                 result = self._run_task(task)
