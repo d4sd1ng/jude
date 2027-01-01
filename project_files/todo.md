@@ -74,6 +74,6 @@ Stand: 16.08.2026. Erledigtes wird gestrichen und wandert ins decision_log.
 - [x] Vollständiges GUI-Beenden implementieren und prüfen.
 - [x] Dolphin-Standard und Rückkehr nach Aufgaben prüfen.
 - [x] Sprachausgabe per GUI, Text und Stimme abbrechen.
-- [ ] Gezielte Tests und PR vorlegen.
+- [x] Gezielte Tests: 249 bestanden; Entwurfs-PR #13 vorgelegt (https://github.com/d4sd1ng/jude/pull/13).
 
 - [ ] Akustischen Abbruchtest mit echtem Mikrofon und Lautsprechern durchführen; Echoverhalten ist noch nicht geprüft.

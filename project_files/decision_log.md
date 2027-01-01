@@ -87,3 +87,5 @@ Neueste zuerst. Jede Zeile: Datum · Entscheidung · Begründung/Messwert.
 - Bereitstellung ausschließlich per PR; Original-Arbeitsverzeichnis und installierte Starter bleiben unverändert. Kein Merge und keine Aktivierung vorgenommen.
 
 - Zusätzliche Linux-Prüfung mit eigenem Brave-Headless-Profil: nach Prozessgruppenbereinigung keine zugehörigen Browserprozesse oder Crashpad-Prozesse mehr vorhanden.
+
+- Entwurfs-PR #13 erstellt: https://github.com/d4sd1ng/jude/pull/13. Akustischer Hardwaretest bleibt offen.
