@@ -14,16 +14,34 @@ $('#serverRestart')?.addEventListener('click',async()=>{
     try{const r=await fetch('/api/status');if(r.ok){clearInterval(warten);location.reload()}}catch(e){}
   },1500);
 });
+$('#serverShutdown')?.addEventListener('click',async()=>{
+  if(!confirm('Jude vollständig beenden? Laufende Aufträge werden beendet.'))return;
+  try{await api('/api/system/shutdown',{method:'POST'});document.body.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Jude wird vollständig beendet.'}))}catch(e){toast(e.message)}
+});
+$('#voiceInterrupt')?.addEventListener('click',async()=>{
+  try{await api('/api/voice/interrupt',{method:'POST'});toast('Sprachausgabe gestoppt.')}catch(e){toast(e.message)}
+});
+let speechSleepPhrase='Jude Zapfenstreich';
+function speechPhrase(text){return text.toLocaleLowerCase('de-DE').replace(/[^\p{L}\p{N}_]+/gu,' ').trim()}
+function isSpeechStop(text){
+ let phrase=speechPhrase(text);
+ if(phrase===speechPhrase(speechSleepPhrase))return true;
+ phrase=phrase.replace(/^jude /,'');
+ return ['stop','stopp','ruhe','sei still','sei bitte still','bitte sei still','hör auf','hoer auf','hör auf zu reden','hoer auf zu reden','bitte stopp','bitte stop','sprachausgabe stoppen','nicht weiterreden'].includes(phrase);
+}
+async function sendSpeechStop(text){
+  try{const d=await api('/api/chat',{method:'POST',body:JSON.stringify({text})});toast(d.answer)}catch(e){toast(e.message)}
+}
 async function api(url,opt={}){let r=await fetch(url,{headers:{'Content-Type':'application/json',...(opt.headers||{})},...opt});let d=await r.json().catch(()=>({error:r.statusText}));if(!r.ok||d.error)throw Error(d.error||r.statusText);return d}
 api('/api/status').then(s=>{$('#health').textContent='lokal bereit';$('#stats').innerHTML=`<div class=stat><b>${s.router.models.length}</b>Modelle</div><div class=stat><b>${s.mail.filter(x=>x.configured).length}/5</b>Mailkonten</div><div class=stat><b>${s.memory.active_memories}</b>Erinnerungen</div><div class=stat><b>${s.ict.scheduler.enabled?'AN':'AUS'}</b>Kill Zones</div>`;$('#mailStatus').innerHTML=s.mail.map(x=>`<div class=source>${esc(x.address)} · ${x.configured?'bereit':'Schlüssel fehlt'}</div>`).join('');
- const sel=$('#chatModel');sel.innerHTML='<option value="">Auto (Standard)</option>'+s.router.models.filter(m=>m.enabled).map(m=>`<option value="${esc(m.name)}">${esc(m.name)}${m.local?' · lokal':''}</option>`).join('');
+ const sel=$('#chatModel');sel.innerHTML='<option value="">Auto (Dolphin)</option>'+s.router.models.filter(m=>m.enabled).map(m=>`<option value="${esc(m.name)}">${esc(m.name)}${m.local?' · lokal':''}</option>`).join('');
  api('/api/chat/model').then(c=>{if(c.model)sel.value=c.model}).catch(()=>{})}).catch(e=>toast(e.message));
-$('#chatModel').onchange=async e=>{try{await api('/api/chat/model',{method:'POST',body:JSON.stringify({model:e.target.value})});toast(e.target.value?`Modell fest: ${e.target.value}`:'Zurück auf automatische Auswahl')}catch(x){toast(x.message)}};
+$('#chatModel').onchange=async e=>{try{await api('/api/chat/model',{method:'POST',body:JSON.stringify({model:e.target.value})});toast(e.target.value?`Modell für die nächste Aufgabe: ${e.target.value}`:'Zurück auf Dolphin')}catch(x){toast(x.message)}};
 let chatQueue=[],chatBusy=false,chatAbort=null;
-$('#chatForm').onsubmit=e=>{e.preventDefault();let x=$('#chatInput'),v=x.value.trim();if(!v)return;x.value='';
+$('#chatForm').onsubmit=e=>{e.preventDefault();let x=$('#chatInput'),v=x.value.trim();if(!v)return;x.value='';if(isSpeechStop(v)){sendSpeechStop(v);return;}
  const chat=$('#chat'),id='q_'+Math.random().toString(36).slice(2);
  chatQueue.push({id,text:v});
- chat.innerHTML+=`<div class="message user${chatBusy?' queued':''}" data-qid="${id}">${esc(v)}${chatBusy?` <button class=ghost onclick="chatBringUp('${id}')">Vorziehen</button>`:''}</div>`;
+ chat.insertAdjacentHTML('beforeend',`<div class="message user${chatBusy?' queued':''}" data-qid="${id}">${esc(v)}${chatBusy?` <button class=ghost onclick="chatBringUp('${id}')">Vorziehen</button>`:''}</div>`);
  chat.scrollTop=chat.scrollHeight;chatPump()};
 window.chatBringUp=function(id){
  const i=chatQueue.findIndex(m=>m.id===id);if(i<0)return;
@@ -42,7 +60,7 @@ async function chatPump(){
  wait.innerHTML=(chatQueue.length?`Jude denkt … (${chatQueue.length} weitere warten) `:'Jude denkt … ')+'<button class=ghost onclick="chatInterrupt()">Unterbrechen</button>';
  chat.append(wait);chat.scrollTop=chat.scrollHeight;
  chatAbort=new AbortController();
- try{let d=await api('/api/chat',{method:'POST',body:JSON.stringify({text:m.text}),signal:chatAbort.signal});noteModel(d.model);
+ try{let d=await api('/api/chat',{method:'POST',body:JSON.stringify({text:m.text}),signal:chatAbort.signal});noteModel(d.model);api('/api/chat/model').then(c=>{$('#chatModel').value=c.model||''}).catch(()=>{});
   wait.outerHTML=`<div class=message>${esc(d.answer)}<small> · ${esc(d.model||'')}</small>${d.route_id?`<div><button onclick="routeFeedback('${d.route_id}',1)">Passt</button> <button onclick="routeFeedback('${d.route_id}',-1)" style="background:#64748b">Unzureichend</button></div>`:''}</div>`}
  catch(err){
   if(err.name==='AbortError'){wait.outerHTML='<div class="message muted small">⏹ Unterbrochen – wieder eingereiht</div>';chatQueue.push(m)}
@@ -182,8 +200,8 @@ function workerCardHTML(a){
   const buttons=`<button class=ghost onclick="startWorker('${esc(a.agent)}',this)">▶ Start</button>
     <button class=ghost onclick="stopWorker('${esc(a.agent)}',this)">⏸ Stop</button>`;
   return `<article class="card workercard">
-    <div class=workerhead><h3>${esc(a.person||a.agent)} <span class=small>· ${esc(a.agent)}</span></h3></div>
-    <small>${workerStatusLine(a)}${a.pausiert?' · <span class=badge>pausiert</span>':''}</small>
+    <div class=workerhead><h3>${esc(a.person||a.agent)}${a.pausiert?' <span class=pausdot title="pausiert"></span>':''} <span class=small>· ${esc(a.agent)}</span></h3></div>
+    <small>${workerStatusLine(a)}</small>
     <div class=workeractions>${buttons}</div>
   </article>`;
 }
@@ -196,6 +214,18 @@ $('#loadAktiv')?.addEventListener('click',loadAktiv);async function loadAktiv(){
   const sel=$('#dispatchAgent');if(sel){const prev=sel.value;sel.innerHTML=dispatchSelectHTML();if([...sel.options].some(o=>o.value===prev))sel.value=prev}
 }catch(e){toast(e.message)}}
 window.stopWorker=async(name,btn)=>{btn.disabled=true;try{await api(`/api/agents/${encodeURIComponent(name)}/stop`,{method:'POST'});toast(`${name}: pausiert – nimmt keinen neuen Auftrag mehr an, bis wieder gestartet.`);loadAktiv()}catch(e){toast(e.message);btn.disabled=false}};
+// Alle stoppen/starten: dieselben pro-Mitarbeiter-Endpunkte wie die einzelnen
+// Start/Stop-Knoepfe, nur fuer jeden bekannten Mitarbeiter auf einmal statt
+// elfmal einzeln klicken zu muessen (14.09.2026, Tino: "a butto to stop
+// everybody from working not only pausing").
+$('#stopAll')&&($('#stopAll').onclick=async btn0=>{const btn=$('#stopAll');btn.disabled=true;
+  try{await Promise.all(_aktivCache.map(a=>api(`/api/agents/${encodeURIComponent(a.agent)}/stop`,{method:'POST'}).catch(()=>null)));
+    toast('Alle Mitarbeiter gestoppt.');loadAktiv()}
+  catch(e){toast(e.message)}finally{btn.disabled=false}});
+$('#startAll')&&($('#startAll').onclick=async()=>{const btn=$('#startAll');btn.disabled=true;
+  try{await Promise.all(_aktivCache.map(a=>api(`/api/agents/${encodeURIComponent(a.agent)}/start`,{method:'POST'}).catch(()=>null)));
+    toast('Alle Mitarbeiter gestartet.');loadAktiv()}
+  catch(e){toast(e.message)}finally{btn.disabled=false}});
 window.startWorker=async(name,btn)=>{btn.disabled=true;try{
   // Ein einziger Aufruf: der Server sucht jetzt selbst den aeltesten echten
   // offenen Auftrag im Auftragsbuch und dispatcht direkt damit (siehe
@@ -233,7 +263,18 @@ function _tippendGerade(){
   return !!(el.closest('#confirmations')||el.closest('#reviews')||el.id==='ovAn');
 }
 setInterval(()=>{if($('[data-page="Schreibtisch"]')?.classList.contains('active')&&!_tippendGerade()){loadConfirmations();loadReviews()}},8000);
-$('#loadNotifications')?.addEventListener('click',loadNotifications);async function loadNotifications(){try{let d=await api('/api/notifications');$('#notifications').innerHTML=d.slice(0,5).map(n=>`<div class=row><span>${esc(n.message||'')}</span><span><small>${esc((n.created_at||'').slice(0,16).replace('T',' '))}</small> <button onclick="markNotificationRead('${esc(n.id)}')">Gelesen</button></span></div>`).join('')||'<p>Keine ungelesenen Meldungen.</p>'}catch(e){toast(e.message)}}
+$('#loadNotifications')?.addEventListener('click',loadNotifications);async function loadNotifications(){try{let d=await api('/api/notifications');
+ // 'festgefahren'-Meldungen (services/review.py, STAU_SCHWELLE) zuerst und
+ // optisch abgesetzt, unabhaengig vom Zeitpunkt - sonst verschwinden sie in
+ // den routinemaessigen Revisions-Meldungen, bei denen jede einzelne
+ // Gate-Ablehnung eine neue erzeugt. Ohne diese Sortierung waere die
+ // Sicherheitsmeldung genau die Art von stillem Signal, die den 84-Runden-
+ // Fall (15.09.2026) erst so lange unbemerkt liess.
+ const sortiert=[...d].sort((a,b)=>(b.kind==='festgefahren')-(a.kind==='festgefahren'));
+ $('#notifications').innerHTML=sortiert.slice(0,8).map(n=>{
+  const stau=n.kind==='festgefahren';
+  return `<div class="row${stau?' notif-stau':''}"><span>${stau?'⚠️ ':''}${esc(n.title||'')}${n.title&&n.message?' – ':''}${esc(n.message||'')}</span><span><small>${esc((n.created_at||'').slice(0,16).replace('T',' '))}</small> <button onclick="markNotificationRead('${esc(n.id)}')">Gelesen</button></span></div>`
+ }).join('')||'<p>Keine ungelesenen Meldungen.</p>'}catch(e){toast(e.message)}}
 window.markNotificationRead=async id=>{try{await api(`/api/notifications/${id}/read`,{method:'POST'});loadNotifications()}catch(e){toast(e.message)}};
 $('#readAllNotifications')?.addEventListener('click',async()=>{try{let r=await api('/api/notifications/read_all',{method:'POST'});toast(`${r.markiert} als gelesen markiert.`);loadNotifications()}catch(e){toast(e.message)}});
 let reviewArt='';
@@ -321,7 +362,20 @@ function quelleTab(p){const q=p.trim(),n=q.split('/').pop();
 window.openReview=async id=>{try{const v=await api('/api/reviews/'+id);
  $('#overlayTitle').textContent=v.titel||'';
  const tabs=[{name:'Inhalt',html:`<div class="ovmd">${mdRender(v.inhalt||'<ohne Text>')}</div>`}];
- (v.quelle||'').split(',').map(s=>s.trim()).filter(s=>s.startsWith('/')||s.startsWith('austausch/')).forEach(p=>{
+ // 'quelle' bekommt bei einem Notion-gefuehrten Stueck oft NUR die Notion-URL
+ // (die Rolle wird dazu ausdruecklich angehalten: "nenne dann die Notion-URL
+ // als quelle"), waehrend der eigentliche Dateipfad (HTML-Onepager, Bild) nur
+ // als Fliesstext IN 'inhalt' steht - eine Notion-Seiten-URL laesst sich nicht
+ // in einem sandboxed iframe anzeigen. Ohne diesen zusaetzlichen Scan gab es
+ // dafuer ueberhaupt keine Vorschau, nur die Textbeschreibung - Tino musste
+ // erraten, wie ein "HTML-Onepager mit vollstaendigem Branding" tatsaechlich
+ // aussieht (13.09.2026, wiederholt beobachtet: "was soll das sein?", "keine
+ // grafik" als Revisionsgrund, obwohl die Datei laengst existierte).
+ const pfade=new Set();
+ (v.quelle||'').split(',').map(s=>s.trim()).filter(s=>s.startsWith('/')||s.startsWith('austausch/')).forEach(p=>pfade.add(p));
+ const musterInhalt=/(?:^|[\s"'(])((?:austausch|images)\/[^\s,"'()]+\.(?:png|jpe?g|webp|gif|svg|html?))/gi;
+ let treffer;while((treffer=musterInhalt.exec(v.inhalt||'')))pfade.add(treffer[1]);
+ pfade.forEach(p=>{
   const t=quelleTab(p);
   if(t.lazy)tabs.push(t);
   else tabs.push({name:t.name,lazy:async()=>{const r=await fetch(dateiUrl(t.pfad));const txt=await r.text();return `<div class="ovmd">${mdRender(txt)}</div>`}});
@@ -359,8 +413,8 @@ async function requestConfirmation(action_type,summary,payload){return api('/api
 function str(x){return typeof x==='string'?x:JSON.stringify(x)}function esc(x){return String(x??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]))}window.addEventListener('resize',()=>$('#loadMarket').click());
 // --- Sprachsteuerung ---------------------------------------------------------
 let voiceSince=0,voiceRunning=false;
-function voiceBadge(s){const el=$('#voiceState');const labels={aus:'Sprachsteuerung aus','wartet':`wartet auf „${s.wake_word}“`,'aufnahme':'hört zu…','denkt':'denkt nach…','spricht':'spricht…','aktiv':'aktiv – einfach sprechen','fehler':'Sprachfehler'};el.textContent=labels[s.state]||s.state;el.classList.toggle('on',!!s.running);const b=$('#voiceToggle');b.textContent=s.running?'🎙️ Stoppen':'🎙️ Sprachsteuerung';if(s.error)el.title=s.error}
-async function pollVoice(){try{const d=await api(`/api/voice/events?since=${voiceSince}`);voiceSince=d.last_id;voiceRunning=d.running;voiceBadge(d);let added=false;for(const e of d.events){if(e.kind==='heard'){$('#chat').innerHTML+=`<div class="message user">🎙️ ${esc(e.text)}</div>`;added=true}else if(e.kind==='answer'){$('#chat').innerHTML+=`<div class=message>${esc(e.text)}<small> · ${esc(e.model||'Sprachantwort')}</small></div>`;added=true;noteModel(e.model)}else if(e.kind==='error'||e.kind==='warning'){toast(e.text)}}if(added){const c=$('#chat');c.scrollTop=c.scrollHeight}}catch(e){/* Server evtl. nicht erreichbar – nächster Versuch */}finally{setTimeout(pollVoice,voiceRunning?1200:4000)}}
+function voiceBadge(s){if(s.sleep_word)speechSleepPhrase=s.sleep_word;const el=$('#voiceState');const labels={aus:'Sprachsteuerung aus','wartet':`wartet auf „${s.wake_word}“`,'aufnahme':'hört zu…','denkt':'denkt nach…','spricht':'spricht…','aktiv':'aktiv – einfach sprechen','fehler':'Sprachfehler'};el.textContent=labels[s.state]||s.state;el.classList.toggle('on',!!s.running);const b=$('#voiceToggle');b.textContent=s.running?'🎙️ Stoppen':'🎙️ Sprachsteuerung';if(s.error)el.title=s.error}
+async function pollVoice(){try{const d=await api(`/api/voice/events?since=${voiceSince}`);voiceSince=d.last_id;voiceRunning=d.running;voiceBadge(d);let added=false;for(const e of d.events){if(e.kind==='heard'){$('#chat').insertAdjacentHTML('beforeend',`<div class="message user">🎙️ ${esc(e.text)}</div>`);added=true}else if(e.kind==='answer'){$('#chat').insertAdjacentHTML('beforeend',`<div class=message>${esc(e.text)}<small> · ${esc(e.model||'Sprachantwort')}</small></div>`);added=true;noteModel(e.model)}else if(e.kind==='error'||e.kind==='warning'){toast(e.text)}}if(added){const c=$('#chat');c.scrollTop=c.scrollHeight}}catch(e){/* Server evtl. nicht erreichbar – nächster Versuch */}finally{setTimeout(pollVoice,voiceRunning?1200:4000)}}
 $('#voiceToggle').onclick=async()=>{const b=$('#voiceToggle');b.disabled=true;try{const s=voiceRunning?await api('/api/voice/stop',{method:'POST'}):await api('/api/voice/start',{method:'POST'});voiceRunning=s.running;voiceBadge(s);toast(s.running?'Sprachsteuerung gestartet':'Sprachsteuerung gestoppt')}catch(e){toast(e.message)}finally{b.disabled=false}};
 pollVoice();
 
@@ -477,3 +531,36 @@ $('#docIngestForm')&&($('#docIngestForm').onsubmit=async e=>{e.preventDefault();
 $('#docSearchForm')&&($('#docSearchForm').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/documents/search',{method:'POST',body:JSON.stringify({query:$('#docQuery').value})});$('#docResults').innerHTML=(r.results||[]).map(x=>`<article class=card><small>${esc(x.path.split('/').pop())} · Score ${x.score}</small><p>${esc(x.text).slice(0,400)}</p></article>`).join('')||`<p class=muted>${esc(r.note||'Keine Treffer.')}</p>`}catch(x){toast(x.message)}});
 window.forgetDoc=async path=>{try{await api('/api/documents',{method:'DELETE',body:JSON.stringify({path})});loadDocs()}catch(e){toast(e.message)}};
 $('#austauschForm').onsubmit=async e=>{e.preventDefault();const f=e.target,btn=f.querySelector('button');btn.disabled=true;$('#austauschStatus').textContent='Dokument wird übergeben…';try{let r=await fetch('/api/austausch/upload',{method:'POST',body:new FormData(f)}),d=await r.json();if(d.error)throw Error(d.error);let hinweis=f.querySelector('[name=hinweis]').value;let c=await api('/api/chat',{method:'POST',body:JSON.stringify({text:`Neues Dokument von mir im Austausch (an-team): "${d.name}". ${hinweis?('Hinweis: '+hinweis+'. '):''}Stell es mit dokument_zustellen den Mitarbeitern zu, die es betrifft.`})});$('#austauschStatus').textContent='Jude: '+c.answer;f.reset()}catch(err){$('#austauschStatus').textContent='';toast(err.message)}finally{btn.disabled=false}};
+
+
+function renderChatProgress(d){
+ if(!d.id)return;
+ const chat=$('#chat'),id='progress-'+d.id;
+ let box=document.getElementById(id);
+ if(!box){
+  box=document.createElement('details');box.id=id;box.className='message processing-details';
+  box.append(document.createElement('summary'),document.createElement('div'));
+  const pending=chat.querySelector('.thinking');
+  if(pending)chat.insertBefore(box,pending);else chat.append(box);
+ }
+ const seconds=Math.max(0,Math.round(((d.finished_at||Date.now()/1000)-d.started_at)));
+ box.querySelector('summary').textContent=(d.state==='running'?'Denkt …':d.state==='error'?'Verarbeitung fehlgeschlagen':'Verarbeitung abgeschlossen')+' · '+seconds+' s';
+ const body=box.lastElementChild;body.replaceChildren();
+ const request=document.createElement('p');request.textContent='Erkannte Anfrage: '+d.request;body.append(request);
+ const steps=document.createElement('ol');
+ for(const event of d.events.filter(e=>e.kind!=='thinking')){
+  const row=document.createElement('li');
+  row.textContent='+'+Math.max(0,Math.round(event.at-d.started_at))+' s · '+event.text+(event.model?' ('+event.model+')':'');
+  steps.append(row);
+ }
+ body.append(steps);
+ const thought=d.events.filter(e=>e.kind==='thinking').map(e=>e.text).join('\n\n');
+ const label=document.createElement('p');label.textContent=thought?'Vom Modell gelieferte Denkspur:':'Bisher keine Denkspur vom Modell geliefert. Die Liste zeigt den tatsächlichen Ablauf.';
+ body.append(label);
+ if(thought){const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';pre.textContent=thought;body.append(pre)}
+}
+async function pollChatProgress(){
+ try{renderChatProgress(await api('/api/chat/progress'))}catch(e){}
+ finally{setTimeout(pollChatProgress,700)}
+}
+pollChatProgress();

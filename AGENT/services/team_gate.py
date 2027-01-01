@@ -6,6 +6,7 @@ Pruefung, jede Reihenfolge, jeder Text ist unveraendert.
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
@@ -13,6 +14,37 @@ from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+#: Wie lang ein gemeinsamer Titel-Abschnitt mindestens sein muss, um zwei
+#: Vorlagen als "dieselbe Sache" zu werten (siehe _titel_passt() unten).
+_TITEL_MINDESTUEBEREINSTIMMUNG = 25
+
+
+def _titel_passt(a: str, b: str) -> bool:
+    """Meint 'a' dieselbe Sache wie 'b'? Bis 15.09.2026 verlangte das
+    Bild/Layout-Gate exakte Titel-Gleichheit zwischen Post/Onepager und der
+    zugehoerigen 'grafik'-Vorlage - live beobachtet: designer (Heike) reichte
+    ein echtes, fertiges Bild ein ("Nurovelle: Effizienz im Kundenservice
+    durch KI-gestützte Chatbots"), waehrend der Onepager selbst
+    "Effizienz im Kundenservice durch KI-gestützte Chatbots – Onepager KW 36"
+    hiess - derselbe Kerntitel, aber mit eigenem Praefix/Suffix. Das Gate sah
+    beide als unabhaengig an und liess den Onepager 84 Runden lang auf ein
+    Bild warten, das laengst vorlag. Statt exakter Gleichheit zaehlt jetzt der
+    laengste gemeinsame zusammenhaengende Abschnitt (ueber
+    _titel_normalisiert() aus review.py fuer Bindestrich-/Rundenzahl-
+    Varianten) - 25 Zeichen sind bewusst grosszuegig, ein zufaelliges
+    25-Zeichen-Match zwischen zwei WIRKLICH verschiedenen Titeln ist
+    praktisch ausgeschlossen, waehrend echte Kerntitel (wie oben, 54 Zeichen
+    gemeinsam) zuverlaessig erkannt werden."""
+    from services.review import _titel_normalisiert
+    a_norm, b_norm = _titel_normalisiert(a), _titel_normalisiert(b)
+    if not a_norm or not b_norm:
+        return False
+    if a_norm == b_norm:
+        return True
+    treffer = difflib.SequenceMatcher(None, a_norm, b_norm).find_longest_match(
+        0, len(a_norm), 0, len(b_norm))
+    return treffer.size >= _TITEL_MINDESTUEBEREINSTIMMUNG
 
 
 class ContentGate:
@@ -68,6 +100,23 @@ class ContentGate:
                 treffer.append(pfad)
         return treffer
 
+    #: Live beobachtet 15.09.2026: ein "Onepager"-'inhalt' bestand komplett aus
+    #: "Der Onepager 'X' wurde finalisiert und ist nun vollstaendig fertig. Der
+    #: Inhalt umfasst eine detaillierte Analyse..." - eine STATUSMELDUNG UEBER
+    #: das Stueck, nicht das Stueck selbst. Der eigentliche Text lag in einer
+    #: Datei ausserhalb des Projekts (quelle: 'Nurovelle-Homepage-Repo/...'),
+    #: die die Abnahme-Vorschau nicht oeffnen kann - Tino stand vor einer
+    #: leeren Karte ohne jede Moeglichkeit zu sehen, was er da freigeben soll.
+    #: MINDESTLAENGE allein fing das nicht ab: eine ausfuehrliche Ankuendigung
+    #: ist laenger als das Minimum, ohne ein einziges Wort echten Inhalts zu
+    #: enthalten. Erkennungsmerkmal: der Text SPRICHT UEBER das Stueck in der
+    #: dritten Person statt IHM zu sein - ein echter Onepager/eine echte
+    #: E-Mail faengt nie mit "Der/Die/Das X wurde finalisiert/fertig..." an.
+    META_ANKUENDIGUNG = re.compile(
+        r"^(der|die|das)\s+\S.{0,160}?\s+(wurde|ist)\s+"
+        r"(finalisiert|abgeschlossen|fertig(gestellt)?|bereit)\b",
+        re.IGNORECASE)
+
     @classmethod
     def _laenge_pruefen(cls, art: str, inhalt: str, neu: bool) -> None:
         """Zu kurz ist kein Erzeugnis. Bei einer Ueberarbeitung ohne neuen Text
@@ -83,6 +132,12 @@ class ContentGate:
                 f"{mindest}. Der Inhalt gehoert vollstaendig in 'inhalt' – nicht nur der "
                 f"Titel, keine Ankuendigung, kein Verweis auf eine Datei. Erst schreiben, "
                 f"dann vorlegen.")
+        if cls.META_ANKUENDIGUNG.match(text):
+            raise ValueError(
+                "Das ist eine Ankuendigung UEBER das Stueck, nicht das Stueck selbst "
+                f"('{text[:80]}...'). In 'inhalt' gehoert der vollstaendige, fertige "
+                "Text - jede Ueberschrift, jeder Abschnitt, jedes Wort, das Tino lesen "
+                "soll. Kein Verweis auf eine Datei, kein Status, keine Selbstbewertung.")
 
     #: Woran Jude ein Erzeugnis misst, bevor er es Tino vorlegt.
     #: Deterministisch prüfbare Verbotswörter (Werbedeutsch + Englisch-Ausreißer).
@@ -247,6 +302,63 @@ class ContentGate:
         for vorlage in offene:
             try:
                 voll = queue.zeigen(vorlage["id"])
+                # Gesammelte Probleme DIESER Vorlage (14.09.2026 - vorher stoppte
+                # jede einzelne Pruefung unten beim ERSTEN Treffer (continue) und
+                # meldete ihn allein zurueck. Ein Stueck mit z.B. gleichzeitig
+                # Wortfilter-Verstoss UND fehlendem Bild erfuhr vom zweiten
+                # Problem erst eine ganze Revisionsrunde spaeter, nachdem das
+                # erste behoben war - genau der Mechanismus hinter den
+                # beobachteten 30+-Runden-Haengern (Onepager, 12.09.2026: Runde
+                # 8 immer noch ohne Layout, weil jede Runde nur EIN Detail
+                # gleichzeitig sichtbar wurde). Ab jetzt sammelt jede Pruefung
+                # unten ihren Fund hier statt sofort zu entscheiden; erst nach
+                # ALLEN Pruefungen wird EINMAL revidiert, mit allen Funden
+                # zusammen. Der Selbstdiagnose-Check direkt darunter bleibt
+                # bewusst ein sofortiger, eigener Abbruch: er sagt "das falsche
+                # Werkzeug benutzt", nicht "inhaltlich nachbessern" - beides in
+                # einer Antwort zu vermischen waere verwirrender, nicht klarer.
+                probleme: list[dict] = []
+                # Selbstdiagnose statt Abnahme-Erzeugnis: team_builder.py's
+                # eigene Rolle verbietet das schon laenger ("KEINE ABNAHME-
+                # VORLAGE" - ein Bericht UEBER die eigene Taetigkeit gehoert zu
+                # report_to_tino, nie zu submit_for_review), nur als Prompt-Text,
+                # nirgends erzwungen. Live beobachtet 13./14.09.2026 bei ZWEI
+                # verschiedenen Rollen unabhaengig voneinander (social UND
+                # scraper legten je eine "Prompt-Diagnose ..." - Titel-Vorlage
+                # vor, eine davon sogar doppelt) - genau die Faelle, die
+                # team_builder.py selbst schon als Beispiele nennt
+                # ("'Prompt-Diagnose', 'Tagesbericht' und 'Outreach-Lauf – X
+                # Kontakte geprüft'").
+                #
+                # WICHTIG (bei der Live-Datenbank direkt geprueft, 14.09.2026):
+                # 'Prompt-Diagnose' ist NICHT immer eine Selbstdiagnose -
+                # projektleitung legt regelmaessig echte, von Tino abgenommene
+                # "Prompt-Diagnose content: ...", "Prompt-Diagnose designer: ..."
+                # -Dokumente vor, die eine ANDERE Rolle diagnostizieren - das ist
+                # ihre tatsaechliche Qualitaetssicherungsarbeit, kein Bericht
+                # ueber die eigene Taetigkeit. Der Unterschied ist nicht der
+                # Titel, sondern OB die einreichende Rolle sich selbst zum
+                # Gegenstand macht (social ueber social, scraper ueber scraper)
+                # oder eine andere Rolle bewertet. 'Tagesbericht' hat dagegen
+                # keinen legitimen Gegen-Fall - ein Tagesbericht ist per
+                # Definition immer ueber die eigene Taetigkeit.
+                titel_pruef = voll["titel"].strip().casefold()
+                ist_tagesbericht = titel_pruef.startswith("tagesbericht")
+                ist_selbstdiagnose = (titel_pruef.startswith("prompt-diagnose")
+                                      and agent_name.casefold() in titel_pruef)
+                if ist_tagesbericht or ist_selbstdiagnose:
+                    grund = ("Das ist eine Selbstdiagnose/ein Taetigkeitsbericht ueber deine eigene "
+                             "Arbeit, kein Kunden-/Abnahme-Erzeugnis - das gehoert zu report_to_tino, "
+                             "niemals zu submit_for_review (siehe deine eigene Rolle, Abschnitt "
+                             "'KEINE ABNAHME-VORLAGE'). Sende es stattdessen mit report_to_tino.")
+                    queue.revision(vorlage["id"], f"Jude: {grund}")
+                    self._feedback.lehre_merken(agent_name,
+                                      "Ein Bericht/eine Diagnose ueber die eigene Arbeit ist kein "
+                                      "Abnahme-Erzeugnis - das meldest du mit report_to_tino, nicht "
+                                      "mit submit_for_review.")
+                    entschieden.append({"id": vorlage["id"], "urteil": "revision",
+                                        "grund": "selbstdiagnose_statt_abnahme"})
+                    continue
                 # Deterministischer Wortfilter VOR dem Sprachmodell: Der Richter
                 # vergab 92 Punkte an Seiten mit "effizienter", "Loesung" und
                 # "Tools" (16.08.). Woerter zaehlt man, man erraet sie nicht.
@@ -267,22 +379,11 @@ class ContentGate:
                 # eine bildlose 'grafik' entkam der Prüfung genau ueber diesen Deckel).
                 marken_funde = {m.group(0).lower() for m in self.MARKENFILTER.finditer(lesbar)}
                 if marken_funde:
-                    grund = ("Alte(r) Markenname(n) im Text gefunden: " + ", ".join(sorted(marken_funde))
-                             + ". Es gibt nur Nurovelle.")
-                    queue.revision(vorlage["id"], f"Jude: {grund}")
-                    self._feedback.lehre_merken(agent_name,
-                                      "Alte Markennamen (Autonova, Politara) duerfen nirgends "
-                                      "vorkommen – es gibt nur Nurovelle.")
-                    try:
-                        from services.notifications import NotificationService
-                        NotificationService().create("revision",
-                                                     f"Revision (Markenname): {voll['titel'][:70]}",
-                                                     grund[:200])
-                    except Exception:
-                        pass
-                    entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                        "grund": "markenname"})
-                    continue
+                    probleme.append({"code": "markenname",
+                                     "text": ("Alte(r) Markenname(n) im Text gefunden: "
+                                              + ", ".join(sorted(marken_funde)) + ". Es gibt nur Nurovelle."),
+                                     "lehre": ("Alte Markennamen (Autonova, Politara) duerfen nirgends "
+                                              "vorkommen – es gibt nur Nurovelle.")})
                 # Strukturierte JSON-Ausgabe (Pipeline-Umstellung Phase 1,
                 # 05.09.2026): Trend Scout/Research/Scriptwriter tauschen
                 # untereinander benannte Datenformate aus, keine Prosa - siehe
@@ -300,25 +401,14 @@ class ContentGate:
                 if voll["agent"] in self.PIPELINE_SCHEMAS:
                     schema_fehler = self._pipeline_schema_fehler(voll["agent"], lesbar)
                     if schema_fehler:
-                        grund = (f"Kein gueltiges strukturiertes JSON: {schema_fehler}. "
-                                 f"Erwartet wird {self.PIPELINE_SCHEMA_TEXT.get(voll['agent'], '')} "
-                                 f"- kein Fliesstext, keine Vorrede, nur das JSON selbst.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
-                        self._feedback.lehre_merken(agent_name,
-                                          "Das Ergebnis wird als strukturiertes JSON nach dem "
-                                          "vorgegebenen Format vorgelegt, nicht als Fliesstext oder "
-                                          "Vorschlag in Prosa - die naechste Stufe der Kette liest "
-                                          "es maschinell weiter.")
-                        try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (JSON-Format): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "pipeline_json"})
-                        continue
+                        probleme.append({"code": "pipeline_json",
+                                         "text": (f"Kein gueltiges strukturiertes JSON: {schema_fehler}. "
+                                                  f"Erwartet wird {self.PIPELINE_SCHEMA_TEXT.get(voll['agent'], '')} "
+                                                  f"- kein Fliesstext, keine Vorrede, nur das JSON selbst."),
+                                         "lehre": ("Das Ergebnis wird als strukturiertes JSON nach dem "
+                                                  "vorgegebenen Format vorgelegt, nicht als Fliesstext oder "
+                                                  "Vorschlag in Prosa - die naechste Stufe der Kette liest "
+                                                  "es maschinell weiter.")})
                 # Deterministisch, wie der Wortfilter: eckige Klammern oder doppelte
                 # geschweifte Klammern mit Text drin sind so gut wie nie Absicht,
                 # sondern ein nicht ausgefuellter Platzhalter, der als fertig
@@ -334,24 +424,13 @@ class ContentGate:
                                [m.group(0) for m in re.finditer(r"\[[^\[\]\n]{2,80}\]|\{\{[^{}\n]{1,60}\}\}", lesbar)
                                 if not lesbar[m.end():m.end() + 1] == "("])
                 if platzhalter:
-                    grund = ("Unausgefüllte Platzhalter in eckigen Klammern: "
-                             + "; ".join(platzhalter[:5])
-                             + ". Mit echtem Inhalt ersetzen, keine Klammer-Platzhalter vorlegen.")
-                    queue.revision(vorlage["id"], f"Jude: {grund}")
-                    self._feedback.lehre_merken(agent_name,
-                                      "Erzeugnisse mit unausgefüllten Platzhaltern in eckigen "
-                                      "Klammern (z. B. '[Titel des Beitrags]') gelten nicht als "
-                                      "fertig – erst wirklich schreiben, dann vorlegen.")
-                    try:
-                        from services.notifications import NotificationService
-                        NotificationService().create("revision",
-                                                     f"Revision (Platzhalter): {voll['titel'][:70]}",
-                                                     grund[:200])
-                    except Exception:
-                        pass
-                    entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                        "grund": "platzhalter"})
-                    continue
+                    probleme.append({"code": "platzhalter",
+                                     "text": ("Unausgefüllte Platzhalter in eckigen Klammern: "
+                                              + "; ".join(platzhalter[:5])
+                                              + ". Mit echtem Inhalt ersetzen, keine Klammer-Platzhalter vorlegen."),
+                                     "lehre": ("Erzeugnisse mit unausgefüllten Platzhaltern in eckigen "
+                                              "Klammern (z. B. '[Titel des Beitrags]') gelten nicht als "
+                                              "fertig – erst wirklich schreiben, dann vorlegen.")})
                 # URLs koennen legitime Fremdwoerter im Pfad tragen (z. B.
                 # ".../new-tools-and-pricing") - das ist eine zitierte Adresse,
                 # keine Wortwahl des Verfassers, und laesst sich nicht "auf
@@ -366,30 +445,20 @@ class ContentGate:
                          for t in self.WORTFILTER.findall(lesbar_ohne_urls)}
                 funde = {f for f in funde if f}
                 if funde:
-                    grund = ("Wortfilter: verbotene/englische Woerter im Text: "
-                             + ", ".join(sorted(funde)[:10])
-                             + ". Ersetze sie durch deutsche, konkrete Formulierungen.")
-                    queue.revision(vorlage["id"], f"Jude: {grund}")
-                    # Immer derselbe, verallgemeinerte Text statt der konkreten Trefferliste:
-                    # sonst zaehlte "insights, tool" als andere Lehre als "insights, reports,
-                    # tool" und dieselbe Angewohnheit fragmentierte sich in mehrere
-                    # Eintraege mit je anzahl=1, statt sich zu einer starken Lehre zu summieren
-                    # (gemessen: engineer, drei separate Eintraege fuer denselben Fehler).
-                    self._feedback.lehre_merken(agent_name,
-                                      "Wortfilter schlägt wiederholt an: keine englischen "
-                                      "Marketing-Woerter/Anglizismen (z. B. insights, tool, "
-                                      "report, optimierung, loesung) – immer deutsche, "
-                                      "konkrete Formulierungen statt Werbedeutsch.")
-                    try:
-                        from services.notifications import NotificationService
-                        NotificationService().create("revision",
-                                                     f"Revision (Wortfilter): {voll['titel'][:70]}",
-                                                     grund[:200])
-                    except Exception:
-                        pass
-                    entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                        "grund": "wortfilter"})
-                    continue
+                    # Immer derselbe, verallgemeinerte Lehre-Text statt der konkreten
+                    # Trefferliste: sonst zaehlte "insights, tool" als andere Lehre als
+                    # "insights, reports, tool" und dieselbe Angewohnheit fragmentierte
+                    # sich in mehrere Eintraege mit je anzahl=1, statt sich zu einer
+                    # starken Lehre zu summieren (gemessen: engineer, drei separate
+                    # Eintraege fuer denselben Fehler).
+                    probleme.append({"code": "wortfilter",
+                                     "text": ("Wortfilter: verbotene/englische Woerter im Text: "
+                                              + ", ".join(sorted(funde)[:10])
+                                              + ". Ersetze sie durch deutsche, konkrete Formulierungen."),
+                                     "lehre": ("Wortfilter schlägt wiederholt an: keine englischen "
+                                              "Marketing-Woerter/Anglizismen (z. B. insights, tool, "
+                                              "report, optimierung, loesung) – immer deutsche, "
+                                              "konkrete Formulierungen statt Werbedeutsch.")})
                 # Deterministisch VOR dem Sprachmodell, wie der Wortfilter: eine
                 # "grafik"-Vorlage ohne echte Bilddatei ist eine Beschreibung,
                 # kein Bild – die PREMIUM-MASSSTAB-Regel in BRAND_BRIEF allein
@@ -434,21 +503,10 @@ class ContentGate:
                             grund = (f"Die angegebene Bilddatei existiert nicht: {quelle_bild[:120]}. "
                                      f"Einen Dateinamen hinzuschreiben erzeugt kein Bild – erst "
                                      f"generate_image aufrufen, dann den entstandenen Pfad vorlegen.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
-                        self._feedback.lehre_merken(agent_name,
-                                          "Eine 'grafik'-Vorlage ohne echte Bilddatei wird nicht "
-                                          "angenommen – erst generate_image aufrufen und den "
-                                          "Dateipfad als quelle angeben, dann vorlegen.")
-                        try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (kein Bild): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "kein_bild"})
-                        continue
+                        probleme.append({"code": "kein_bild", "text": grund,
+                                         "lehre": ("Eine 'grafik'-Vorlage ohne echte Bilddatei wird nicht "
+                                                  "angenommen – erst generate_image aufrufen und den "
+                                                  "Dateipfad als quelle angeben, dann vorlegen.")})
                 # Text ohne passendes Bild/Layout: mehrere Rollen legen ihren Text
                 # bewusst ZUERST vor, ohne Bild (art='post' bei social - IMMER
                 # bildgefuehrt, siehe ihre eigene Rolle: "if there is a linkedin
@@ -470,32 +528,89 @@ class ContentGate:
                 # von designer mit demselben Titel? Der Text selbst braucht
                 # dafuer keine Aenderung - die Revision hier ist ein Warten auf
                 # Heike, keine Beanstandung an die vorlegende Rolle.
-                ist_post_ohne_bild = voll["art"] == "post" and voll["agent"] != "designer"
+                # 'post' ist keine einzige Form - Nurovelles eigene Notion-
+                # Struktur (Feld 'Post-Typ') unterscheidet Text/Karussell/
+                # Story/Reel, jede mit anderer Bild-Anforderung. Bis 13.09.2026
+                # behandelte dieses Tor jeden 'post' gleich (genau eine
+                # passende 'grafik'-Zeile) - falsch fuer Karussell (braucht
+                # mehrere Bilder, eins pro Folie) und fuer Reel unerfuellbar
+                # (ein Skript/Storyboard-Text IST hier das fertige Stueck; es
+                # gibt in diesem System kein Werkzeug, das ein Video erzeugt -
+                # ein Reel auf ein Bild zu pruefen haette es strukturell nie
+                # bestehen lassen koennen).
+                post_typ = str(voll.get("post_typ") or "").strip().casefold()
+                ist_reel = voll["art"] == "post" and post_typ == "reel"
+                ist_karussell = voll["art"] == "post" and post_typ == "karussell"
+                ist_post_ohne_bild = (voll["art"] == "post" and voll["agent"] != "designer"
+                                     and not ist_reel)
                 ist_onepager_ohne_layout = (voll["art"] == "dokument" and voll["agent"] == "content"
                                             and "onepager" in voll["titel"].lower())
                 if ist_post_ohne_bild or ist_onepager_ohne_layout:
-                    titel_norm = voll["titel"].strip().casefold()
-                    hat_layout = any(
-                        g["agent"] == "designer" and g["titel"].strip().casefold() == titel_norm
-                        for g in queue.liste(status="alle", art="grafik", limit=200))
-                    if not hat_layout:
-                        art_bezeichnung = "Onepager" if ist_onepager_ohne_layout else "Beitrag"
-                        grund = (f"Kein Bild/Layout vorhanden: ein {art_bezeichnung} ist ohne das von "
-                                 f"Heike/designer erzeugte Bild (gleicher Titel, art='grafik') noch nicht "
-                                 f"fertig - reiner Text ist noch kein fertiges Stueck. Der Text selbst "
-                                 f"muss dafuer nicht geaendert werden; pruefe per inform_colleague, ob "
-                                 f"Heike informiert wurde, und warte auf ihre Vorlage.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
+                    passende = [g for g in queue.liste(status="alle", art="grafik", limit=200)
+                               if g["agent"] == "designer" and _titel_passt(g["titel"], voll["titel"])]
+                    # 'folien' (13.09.2026, Stufe 5 der strukturierten Pipeline)
+                    # traegt die tatsaechliche Folienzahl - exakter Abgleich
+                    # statt der vorherigen "mindestens 2"-Schaetzung. Fehlt
+                    # 'folien' (aeltere Zeile, noch vor dieser Aenderung
+                    # angelegt, oder das Feld einfach nicht mitgegeben), bleibt
+                    # die alte Schaetzung als Rueckfall.
+                    if ist_karussell:
                         try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (kein Bild/Layout): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "kein_passendes_bild"})
-                        continue
+                            eigene_folien = json.loads(voll.get("folien") or "[]")
+                        except (TypeError, ValueError):
+                            eigene_folien = []
+                        mindestanzahl = len(eigene_folien) if eigene_folien else 2
+                    else:
+                        mindestanzahl = 1
+                    if len(passende) < mindestanzahl:
+                        if ist_onepager_ohne_layout:
+                            art_bezeichnung = "Onepager"
+                        elif ist_karussell:
+                            art_bezeichnung = f"Karussell (erst {len(passende)}/{mindestanzahl} Folienbilder)"
+                        else:
+                            art_bezeichnung = "Beitrag"
+                        probleme.append({"code": "kein_passendes_bild",
+                                         "text": (f"Kein Bild/Layout vorhanden: ein {art_bezeichnung} ist "
+                                                  f"ohne das von Heike/designer erzeugte Bild (gleicher "
+                                                  f"Titel, art='grafik') noch nicht fertig - reiner Text "
+                                                  f"ist noch kein fertiges Stueck. Der Text selbst muss "
+                                                  f"dafuer nicht geaendert werden; pruefe per "
+                                                  f"inform_colleague, ob Heike informiert wurde, und warte "
+                                                  f"auf ihre Vorlage."), "lehre": None})
+                # hook/cta (13.09.2026, Stufe 5 der strukturierten Pipeline):
+                # beide werden jetzt einzeln benannt statt nur irgendwo im
+                # freien Fliesstext von 'inhalt' vergraben zu stehen - macht
+                # sie einzeln pruefbar, statt auf das Sprachmodell-Urteil
+                # angewiesen zu sein. Nur eine Konsistenzpruefung, keine
+                # Pflicht: fehlen sie (aeltere Zeilen, oder ein Format ohne
+                # festen Hook/CTA), greift hier nichts.
+                if voll["art"] == "post" and voll["agent"] != "designer":
+                    hook = str(voll.get("hook") or "").strip()
+                    inhalt_pruef = str(voll.get("inhalt") or "")
+                    if hook and hook.casefold() not in inhalt_pruef[:max(250, len(hook) + 50)].casefold():
+                        probleme.append({"code": "hook_inkonsistent",
+                                         "text": (f"Der angegebene Hook '{hook[:80]}' steht nicht am "
+                                                  f"Anfang von 'inhalt' - hook muss der tatsaechliche "
+                                                  f"Beitragsanfang sein, keine separate Notiz daneben."),
+                                         "lehre": None})
+                    cta = str(voll.get("cta") or "").strip()
+                    if cta:
+                        from services.marke import HAUPT_CTA
+                        if cta.casefold() != HAUPT_CTA.casefold():
+                            probleme.append({"code": "cta_abweichend",
+                                             "text": (f"CTA '{cta}' weicht vom freigegebenen Haupt-CTA ab - "
+                                                      f"wortgleich '{HAUPT_CTA}' verwenden, nicht "
+                                                      f"umformulieren (Sekundaer-CTAs nur wortgleich aus "
+                                                      f"austausch/an-team/09_monetarisierung.md, sonst "
+                                                      f"weglassen)."),
+                                             "lehre": ("Der Haupt-CTA ist ein fester Wortlaut, kein "
+                                                      "Vorschlag zum Umformulieren - immer wortgleich "
+                                                      "uebernehmen.")})
+                        elif cta.casefold() not in inhalt_pruef.casefold():
+                            probleme.append({"code": "cta_inkonsistent",
+                                             "text": (f"Die angegebene CTA '{cta}' taucht im vorgelegten "
+                                                      f"Text gar nicht auf - cta muss die tatsaechliche "
+                                                      f"CTA-Zeile im Beitrag sein."), "lehre": None})
                 # HTML-Vorlagen von engineer: die Tagline wird wiederholt aus dem
                 # Gedaechtnis angenaehert statt wortgleich uebernommen. Verifizierte
                 # Quelle ist austausch/an-team/vorlagen/nurovelle/launchpost.pdf
@@ -511,28 +626,18 @@ class ContentGate:
                     inhalt_pruef = voll.get("inhalt") or ""
                     gefunden = re.search(r"building intelligent systems?\b", inhalt_pruef, re.I)
                     if gefunden and gefunden.group(0) != "Building intelligent systems":
-                        grund = (f"Falsche Tagline-Schreibweise gefunden: '{gefunden.group(0)}'. "
-                                 "Wortgleich 'Building intelligent systems' verwenden (kleines "
-                                 "'i' bei intelligent, kleines 's' bei systems, mit 's' am Ende) "
-                                 "- aus austausch/an-team/vorlagen/nurovelle/launchpost.pdf "
-                                 "kopieren, nicht aus dem Gedaechtnis schreiben oder von der "
-                                 "Live-Seite uebernehmen.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
-                        self._feedback.lehre_merken(agent_name,
-                                          "Die Tagline wird wortgleich aus der echten Vorlage "
-                                          "kopiert ('Building intelligent systems', aus "
-                                          "launchpost.pdf), nicht angenaehert, grossgeschrieben "
-                                          "oder von der Live-Seite uebernommen.")
-                        try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (Tagline): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "tagline_falsch"})
-                        continue
+                        probleme.append({"code": "tagline_falsch",
+                                         "text": (f"Falsche Tagline-Schreibweise gefunden: "
+                                                  f"'{gefunden.group(0)}'. Wortgleich 'Building intelligent "
+                                                  f"systems' verwenden (kleines 'i' bei intelligent, "
+                                                  f"kleines 's' bei systems, mit 's' am Ende) - aus "
+                                                  f"austausch/an-team/vorlagen/nurovelle/launchpost.pdf "
+                                                  f"kopieren, nicht aus dem Gedaechtnis schreiben oder von "
+                                                  f"der Live-Seite uebernehmen."),
+                                         "lehre": ("Die Tagline wird wortgleich aus der echten Vorlage "
+                                                  "kopiert ('Building intelligent systems', aus "
+                                                  "launchpost.pdf), nicht angenaehert, grossgeschrieben "
+                                                  "oder von der Live-Seite uebernommen.")})
                 # Deterministisch, wie der Wortfilter: eine 'email' unter einer
                 # Mindestlaenge ist keine E-Mail, nur die CTA-Zeile ohne Anrede/Text
                 # (Tom/sequencer legte 52x nur "Kostenlose KI-Potenzialanalyse", 30
@@ -541,47 +646,59 @@ class ContentGate:
                 if voll["art"] == "email":
                     email_text = (voll.get("inhalt") or "").strip()
                     if len(email_text) < 100:
-                        grund = (f"E-Mail zu kurz ({len(email_text)} Zeichen) - das ist keine "
-                                 "E-Mail, nur eine Zeile. Mit write_copy einen echten Text mit "
-                                 "Anrede, Inhalt und Grussformel erzeugen lassen, dann vorlegen.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
-                        self._feedback.lehre_merken(agent_name,
-                                          "Eine 'email'-Vorlage unter 100 Zeichen wird nicht "
-                                          "angenommen - erst write_copy fuer einen echten Text "
-                                          "beauftragen, dann vorlegen.")
-                        try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (zu kurz): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "email_zu_kurz"})
-                        continue
-                    # Dupliktat: dieselbe E-Mail wortgleich fuer mehrere Kontakte
-                    # vorgelegt statt pro Kontakt personalisiert (Tom legte denselben
-                    # generischen Text 12x identisch vor, 04.09.2026).
-                    doppel = queue.anzahl_wortgleich(voll["agent"], "email", vorlage["id"], voll.get("inhalt") or "")
-                    if doppel:
-                        grund = (f"Wortgleiche E-Mail liegt bereits {doppel}x vor - jede E-Mail "
-                                 "braucht eigenen, auf den jeweiligen Empfaenger zugeschnittenen "
-                                 "Text, kein Wiederverwenden desselben Entwurfs.")
-                        queue.revision(vorlage["id"], f"Jude: {grund}")
-                        self._feedback.lehre_merken(agent_name,
-                                          "Dieselbe E-Mail wortgleich fuer mehrere Kontakte "
-                                          "vorzulegen wird nicht angenommen - pro Kontakt einzeln "
-                                          "bei write_copy Empfaenger/Branche/Taetigkeit angeben.")
-                        try:
-                            from services.notifications import NotificationService
-                            NotificationService().create("revision",
-                                                         f"Revision (Duplikat): {voll['titel'][:70]}",
-                                                         grund[:200])
-                        except Exception:
-                            pass
-                        entschieden.append({"id": vorlage["id"], "urteil": "revision",
-                                            "grund": "email_duplikat"})
-                        continue
+                        probleme.append({"code": "email_zu_kurz",
+                                         "text": (f"E-Mail zu kurz ({len(email_text)} Zeichen) - das ist "
+                                                  f"keine E-Mail, nur eine Zeile. Mit write_copy einen "
+                                                  f"echten Text mit Anrede, Inhalt und Grussformel erzeugen "
+                                                  f"lassen, dann vorlegen."),
+                                         "lehre": ("Eine 'email'-Vorlage unter 100 Zeichen wird nicht "
+                                                  "angenommen - erst write_copy fuer einen echten Text "
+                                                  "beauftragen, dann vorlegen.")})
+                    else:
+                        # Dupliktat: dieselbe E-Mail wortgleich fuer mehrere Kontakte
+                        # vorgelegt statt pro Kontakt personalisiert (Tom legte denselben
+                        # generischen Text 12x identisch vor, 04.09.2026). Nur relevant,
+                        # wenn die Laenge schon passt - eine bereits zu kurze E-Mail
+                        # zusaetzlich auf Duplikate zu pruefen waere doppelte Meldung
+                        # fuer denselben Kern-Fehler.
+                        doppel = queue.anzahl_wortgleich(voll["agent"], "email", vorlage["id"],
+                                                         voll.get("inhalt") or "")
+                        if doppel:
+                            probleme.append({"code": "email_duplikat",
+                                             "text": (f"Wortgleiche E-Mail liegt bereits {doppel}x vor - "
+                                                      f"jede E-Mail braucht eigenen, auf den jeweiligen "
+                                                      f"Empfaenger zugeschnittenen Text, kein "
+                                                      f"Wiederverwenden desselben Entwurfs."),
+                                             "lehre": ("Dieselbe E-Mail wortgleich fuer mehrere Kontakte "
+                                                      "vorzulegen wird nicht angenommen - pro Kontakt "
+                                                      "einzeln bei write_copy Empfaenger/Branche/"
+                                                      "Taetigkeit angeben.")})
+                # Alle oben gesammelten Probleme jetzt GEMEINSAM zurueckmelden -
+                # eine einzige Revision mit allen Funden, nicht eine pro Runde
+                # (siehe Kommentar bei 'probleme = []' oben fuer die Begruendung).
+                if probleme:
+                    if len(probleme) == 1:
+                        grund = probleme[0]["text"]
+                    else:
+                        nummeriert = "\n".join(f"{i+1}. {p['text']}" for i, p in enumerate(probleme))
+                        grund = f"{len(probleme)} Probleme gefunden - alle beheben, nicht nur eines:\n{nummeriert}"
+                    queue.revision(vorlage["id"], f"Jude: {grund}")
+                    # Reihenfolge erhalten, aber keine Lehre doppelt merken - ein
+                    # Stueck mit zwei Wortfilter-Treffern (kaeme hier nicht vor,
+                    # da wortfilter nur einmal prueft, aber allgemein robust)
+                    # soll nicht zweimal dieselbe Lehre zaehlen.
+                    for lehre in dict.fromkeys(p["lehre"] for p in probleme if p.get("lehre")):
+                        self._feedback.lehre_merken(agent_name, lehre)
+                    try:
+                        from services.notifications import NotificationService
+                        NotificationService().create(
+                            "revision", f"Revision ({len(probleme)} Problem(e)): {voll['titel'][:70]}",
+                            grund[:200])
+                    except Exception:
+                        pass
+                    entschieden.append({"id": vorlage["id"], "urteil": "revision",
+                                        "grund": ",".join(p["code"] for p in probleme)})
+                    continue
                 # Projektleitungs eigene Vorlagen (z.B. Prompt-Diagnose-Dokumente)
                 # koennen nicht auf sie selbst als Pruefinstanz warten - zirkulaer.
                 # Sie ist von der aktiven Pruefung ausgenommen wie der Redakteur

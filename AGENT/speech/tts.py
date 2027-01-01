@@ -217,11 +217,38 @@ def speak(text: str, should_stop=None) -> None:
     if speaker:
         command += ["--speaker", speaker]
 
+    cancelled = should_stop or (lambda: False)
+    if cancelled():
+        return
     spoken = spoken_german(text)
-    result = subprocess.run(command, input=spoken.encode("utf-8"), capture_output=True)
-    if result.returncode != 0 or not result.stdout:
-        raise RuntimeError("Sprachausgabe ist fehlgeschlagen: "
-                           + result.stderr.decode("utf-8", "replace")[:300])
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE)
+    try:
+        pending_input = spoken.encode("utf-8")
+        while True:
+            if cancelled():
+                return
+            try:
+                output, error = process.communicate(input=pending_input, timeout=0.04)
+                break
+            except subprocess.TimeoutExpired:
+                pending_input = None
+        if cancelled():
+            return
+        if process.returncode != 0 or not output:
+            raise RuntimeError("Sprachausgabe ist fehlgeschlagen: "
+                               + error.decode("utf-8", "replace")[:300])
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.communicate(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
     try:
         import numpy as np
         import sounddevice as sd
@@ -233,19 +260,23 @@ def speak(text: str, should_stop=None) -> None:
     # Piper hängt bei --sentence-silence gelegentlich ein einzelnes Byte an
     # (die Stille wird in Bytes statt in Samples gerechnet). Ohne das Kappen
     # bricht np.frombuffer die gesamte Ausgabe ab.
-    raw = result.stdout[:len(result.stdout) - len(result.stdout) % 2]
+    raw = output[:len(output) - len(output) % 2]
     audio = np.frombuffer(raw, dtype=np.int16)
     # Die Tonhöhenverschiebung steckt im Verhältnis: aus native_rate * pitch
     # gelesen, aber mit output_rate ausgegeben.
     audio = _resample(audio, round(native_rate * pitch), output_rate)
 
-    sd.play(audio, output_rate)
-    if should_stop is None:
-        sd.wait()
+    if cancelled():
         return
-    stream = sd.get_stream()
-    while stream is not None and stream.active:
-        if should_stop():
-            sd.stop()
-            break
-        sd.sleep(40)
+    sd.play(audio, output_rate)
+    try:
+        if should_stop is None:
+            sd.wait()
+            return
+        stream = sd.get_stream()
+        while stream is not None and stream.active:
+            if should_stop():
+                break
+            sd.sleep(40)
+    finally:
+        sd.stop()

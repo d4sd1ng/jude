@@ -97,12 +97,13 @@ class SchedulerService:
         # nach einem Neustart mit vielen gleichzeitig fälligen Aufgaben blieben
         # einzelne Mitarbeiter (Coder, designer, engineer) 16+ Minuten lang
         # unbearbeitet liegen, waehrend andere mehrfach drankamen – Python
-        # garantiert bei vielen wartenden Threads keine strikte Reihenfolge.
-        # Eine echte FIFO-Warteschlange mit festen Worker-Threads garantiert
-        # Reihenfolge: wer zuerst faellig war, kommt zuerst dran.
-        self._warteschlange: "queue.Queue[dict]" = queue.Queue()
+        self._warteschlange: "queue.Queue[dict | None]" = queue.Queue()
+        self._stop_event = threading.Event()
+        self._workers: list[threading.Thread] = []
         for _ in range(self.MAX_GLEICHZEITIG):
-            threading.Thread(target=self._worker, daemon=True).start()
+            t = threading.Thread(target=self._worker, daemon=True)
+            t.start()
+            self._workers.append(t)
         # Schnappschuss des letzten Zustands, den Renates "Chefpruefung
         # nachholen" (alle 5 Minuten) vorgefunden hat - siehe
         # _renate_lage_unveraendert() unten.
@@ -178,14 +179,26 @@ class SchedulerService:
         return True
 
     def _worker(self) -> None:
-        while True:
-            task = self._warteschlange.get()
+        while not self._stop_event.is_set():
+            try:
+                task = self._warteschlange.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            if task is None:
+                self._warteschlange.task_done()
+                break
             try:
                 self._verarbeite(task)
             finally:
                 with self._lock:
                     self._laufend_ids.discard(task["id"])
                 self._warteschlange.task_done()
+
+    def stop(self) -> None:
+        """Signalisiert allen Hintergrund-Workern das Beenden."""
+        self._stop_event.set()
+        for _ in self._workers:
+            self._warteschlange.put(None)
 
     @staticmethod
     def _zusammenfassen(ergebnis) -> str:
@@ -240,7 +253,9 @@ class SchedulerService:
 
     def _save(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path = self.path.with_suffix(f".tmp-{uuid.uuid4().hex[:8]}")
+        temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path.replace(self.path)
 
     # ---------------------------------------------------------------- API
 

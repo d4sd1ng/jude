@@ -127,10 +127,12 @@ class PhraseWakeListener:
                     return True
         return False
 
-    def wait(self, timeout: float | None = None) -> float:
+    def wait(self, timeout: float | None = None, should_stop=None) -> float:
         self._open()
         started = time.monotonic()
         while timeout is None or time.monotonic() - started < timeout:
+            if should_stop and should_stop():
+                raise TimeoutError("Aufnahme unterbrochen.")
             time.sleep(0.25)
             chunks = list(self._chunks or ())
             if len(chunks) < (self._chunks.maxlen or 2) // 2:
@@ -167,7 +169,7 @@ class OnnxWakeWordListener:
         self.threshold = threshold if threshold is not None else self.detector.threshold
         self.trigger_frames = max(1, int(os.getenv("WAKE_WORD_TRIGGER_FRAMES", "2")))
 
-    def wait(self, timeout: float | None = None) -> float:
+    def wait(self, timeout: float | None = None, should_stop=None) -> float:
         import sounddevice as sd
         started, consecutive, peak = time.monotonic(), 0, 0.0
         features_ready = False
@@ -177,6 +179,8 @@ class OnnxWakeWordListener:
         self.features.reset()
         with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=WAKE_BLOCK) as stream:
             while timeout is None or time.monotonic() - started < timeout:
+                if should_stop and should_stop():
+                    raise TimeoutError("Aufnahme unterbrochen.")
                 block, overflowed = stream.read(WAKE_BLOCK)
                 if overflowed:
                     continue
@@ -233,40 +237,51 @@ def _spoken_phrase(value: str) -> str:
 
 
 def record_until_silence(max_seconds: float = 12.0, start_timeout: float = 5.0,
-                         silence_seconds: float = 0.9) -> np.ndarray:
+                         silence_seconds: float = 0.9, should_stop=None) -> np.ndarray:
     import sounddevice as sd
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
     blocksize = 800  # 50 ms
-    calibration, speech, blocks = [], False, []
-    silent_blocks = 0
+    recent = deque(maxlen=40)
+    blocks = []
+    samples_seen = 0
+    speech_start = None
+    last_speech_end = None
     started = time.monotonic()
-    speech_started: float | None = None
+    options = VadOptions(min_speech_duration_ms=100,
+                         min_silence_duration_ms=round(silence_seconds * 1000),
+                         speech_pad_ms=0)
     with sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=blocksize) as stream:
         while True:
-            now = time.monotonic()
-            if speech_started is not None and now - speech_started >= max_seconds:
-                break
-            if speech_started is None and now - started >= start_timeout:
+            if should_stop and should_stop():
+                return np.empty(0, dtype=np.int16)
+            if speech_start is None and time.monotonic() - started >= start_timeout:
                 raise TimeoutError("Nach der Aktivierung wurde kein Befehl erkannt.")
             raw, overflowed = stream.read(blocksize)
             if overflowed:
-                continue
+                raise RuntimeError("Mikrofonaufnahme übergelaufen; Sprachbefehl bitte wiederholen.")
             block = np.frombuffer(raw, dtype=np.int16).copy()
-            rms = float(np.sqrt(np.mean(block.astype(np.float64) ** 2)))
-            if len(calibration) < 8:
-                calibration.append(rms)
+            recent.append(block)
+            samples_seen += len(block)
+            if speech_start is not None:
+                blocks.append(block)
+            if samples_seen % (5 * blocksize):
                 continue
-            threshold = max(float(os.getenv("VOICE_ENERGY_THRESHOLD", "180")), float(np.median(calibration)) * 2.7)
-            if rms >= threshold:
-                speech, silent_blocks = True, 0
-                speech_started = speech_started or time.monotonic()
-                blocks.append(block)
-            elif speech:
-                blocks.append(block)
-                silent_blocks += 1
-                if silent_blocks * blocksize / SAMPLE_RATE >= silence_seconds:
+            window = np.concatenate(recent)
+            # The former 400 ms calibration swallowed early words and could set
+            # its RMS gate above the entire command. Detect normalized speech,
+            # retaining the lead-in, instead of comparing mic volume to itself.
+            segments = get_speech_timestamps(normalize(window), options)
+            if segments:
+                if speech_start is None:
+                    speech_start = samples_seen - len(window) + segments[0]["start"]
+                    blocks = list(recent)
+                last_speech_end = samples_seen - len(window) + segments[-1]["end"]
+            if speech_start is not None:
+                if samples_seen - last_speech_end >= silence_seconds * SAMPLE_RATE:
                     break
-    if not speech or not blocks:
-        raise TimeoutError("Kein Sprachbefehl erkannt.")
+                if samples_seen - speech_start >= max_seconds * SAMPLE_RATE:
+                    break
     return np.concatenate(blocks)
 
 

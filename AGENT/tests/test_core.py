@@ -135,16 +135,19 @@ class CoreTests(unittest.TestCase):
         """Eine Werkzeuganfrage landet immer bei einem Modell mit 'tools'-Tag.
 
         Bis 02.09.2026 war das zwangslaeufig local_qwen_coder. Seit local_first
-        aus ist, steht die ebenfalls kostenlose Cloud-Stufe (gpt-oss-120b ueber
-        Ollama Cloud) davor; qwen bleibt die Reserve, wenn kein OLLAMA_API_KEY
-        gesetzt ist. Beide Faelle werden hier festgehalten.
+        aus ist, steht die ebenfalls kostenlose Cloud-Stufe davor; qwen bleibt
+        die Reserve, wenn kein OLLAMA_API_KEY gesetzt ist. cloud_ollama_kimi
+        (13.09.2026, nach Tinos Ollama-Cloud-Top-up freigeschaltet) hat eine
+        hoehere priority als cloud_ollama_gptoss - deutlich staerkeres Modell
+        bei gleichem $0-Preis, siehe models.yaml - und gewinnt seitdem hier.
+        Beide Faelle werden hier festgehalten.
         """
         # Handlungsprompt, damit wirklich der Tools-Filter greift und nicht nur
         # die Punktzahl entscheidet.
         with patch.dict("os.environ", {"OLLAMA_API_KEY": "test"}, clear=False):
             gewaehlt = ModelRouter().select_model("Klone das Repository", needs_tools=True)
         self.assertIn("tools", gewaehlt.tags)
-        self.assertEqual(gewaehlt.name, "cloud_ollama_gptoss")
+        self.assertEqual(gewaehlt.name, "cloud_ollama_kimi")
         # Ohne freigeschaltete Cloud bleibt das lokale qwen die Reserve.
         with patch.dict("os.environ", {"JUDE_PAID_MODELS_ENABLED": "false"}, clear=False):
             gewaehlt = ModelRouter().select_model("Klone das Repository", needs_tools=True)

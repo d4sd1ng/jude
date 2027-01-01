@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -10,15 +11,23 @@ from typing import Iterator
 from core.paths import DATA_DIR
 DB_PATH = DATA_DIR / "jude.db"
 
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_PATHS: set[Path] = set()
 
-def initialize_database(path: Path | None = None) -> None:
-    path = path or DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as db:
-        db.executescript("""
-        PRAGMA journal_mode=WAL;
-        PRAGMA foreign_keys=ON;
-        CREATE TABLE IF NOT EXISTS candles (
+
+def initialize_database(path: Path | None = None, force: bool = False) -> None:
+    target_path = (path or DB_PATH).resolve()
+    if not force and target_path in _INITIALIZED_PATHS and target_path.exists():
+        return
+    with _INIT_LOCK:
+        if not force and target_path in _INITIALIZED_PATHS and target_path.exists():
+            return
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(target_path, timeout=30.0) as db:
+            db.executescript("""
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS candles (
             source TEXT NOT NULL, symbol TEXT NOT NULL, interval TEXT NOT NULL,
             open_time INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL,
             low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL DEFAULT 0,
@@ -124,9 +133,16 @@ def initialize_database(path: Path | None = None) -> None:
             "cost_multiplier": "REAL NOT NULL DEFAULT 1.0",
             "request_id": "TEXT",
         }
+        def _safe_alter(table: str, col: str, decl: str) -> None:
+            try:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
+
         for name, declaration in migrations.items():
             if name not in columns:
-                db.execute(f"ALTER TABLE model_usage ADD COLUMN {name} {declaration}")
+                _safe_alter("model_usage", name, declaration)
         confirmation_columns = {row[1] for row in db.execute("PRAGMA table_info(confirmations)")}
         confirmation_migrations = {
             "agent": "TEXT NOT NULL DEFAULT ''",
@@ -135,20 +151,20 @@ def initialize_database(path: Path | None = None) -> None:
         }
         for name, declaration in confirmation_migrations.items():
             if name not in confirmation_columns:
-                db.execute(f"ALTER TABLE confirmations ADD COLUMN {name} {declaration}")
+                _safe_alter("confirmations", name, declaration)
         # Ohne diese Spalte landeten Hauptchat und alle Sub-Agenten-Läufe in
         # derselben Tabelle ohne Unterscheidung – ein Neustart hätte beim
         # Wiederherstellen der Chat-Historie zufällige Mitarbeiter-Läufe in
         # Judes eigenes Gespräch mit Tino gemischt.
         turn_columns = {row[1] for row in db.execute("PRAGMA table_info(conversation_turns)")}
         if "agent" not in turn_columns:
-            db.execute("ALTER TABLE conversation_turns ADD COLUMN agent TEXT NOT NULL DEFAULT 'jude'")
+            _safe_alter("conversation_turns", "agent", "TEXT NOT NULL DEFAULT 'jude'")
         # AI-Router-Umbau Teil 2, Abschnitt 3: ohne diese Spalte liess sich in
         # route_decisions nicht nachvollziehen, welcher Mitarbeiter eine Route
         # ausgeloest hat - jede Rolle teilte sich denselben task_type.
         route_columns = {row[1] for row in db.execute("PRAGMA table_info(route_decisions)")}
         if "agent_name" not in route_columns:
-            db.execute("ALTER TABLE route_decisions ADD COLUMN agent_name TEXT")
+            _safe_alter("route_decisions", "agent_name", "TEXT")
         # Ohne diese Spalte war ein verschachtelter Lauf (z.B. Heinz, von
         # write_copy aus Mikes Lauf heraus ausgeloest) nicht von einem
         # eigenstaendigen redakteur-Lauf zu unterscheiden - beide sahen in
@@ -157,14 +173,15 @@ def initialize_database(path: Path | None = None) -> None:
         # Modell Heinz' Text tatsaechlich geschrieben hat).
         run_columns = {row[1] for row in db.execute("PRAGMA table_info(agent_runs)")}
         if "parent_agent" not in run_columns:
-            db.execute("ALTER TABLE agent_runs ADD COLUMN parent_agent TEXT")
+            _safe_alter("agent_runs", "parent_agent", "TEXT")
 
 
 @contextmanager
 def connection(path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    path = path or DB_PATH
-    initialize_database(path)
-    db = sqlite3.connect(path)
+    target_path = (path or DB_PATH).resolve()
+    if target_path not in _INITIALIZED_PATHS or not target_path.exists():
+        initialize_database(target_path)
+    db = sqlite3.connect(target_path, timeout=30.0)
     db.row_factory = sqlite3.Row
     try:
         yield db

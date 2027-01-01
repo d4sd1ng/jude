@@ -35,7 +35,7 @@ Aufmerksamkeit/Conversion 0–100)**.
 
 Team-Arbeitsmodell: **Claude Haiku 4.5** (werkzeugfähig, Sekunden statt
 Minuten, ~1,5–11 Cent/Lauf). Heinz/Chefprüfung: **Groq gpt-oss-120b**
-(kostenlos). Judes eigener Chat: lokales dolphin3; qwen3 lokal als Fallback.
+(kostenlos). Judes eigener Chat: lokales dolphin-mistral:7b-v2; andere Modelle aufgabenbezogen, danach zurück zu Dolphin.
 
 ## Workflow (v2, seit 16.08.)
 
@@ -70,3 +70,7 @@ Anthropic (Team-Läufe, Caching aktiv), Groq (Heinz/Prüfung, Tageskontingent
 mit UTC-Reset), OpenAI (Bilder; Responses-API; zeitweise 429), Ollama lokal
 (dolphin3, qwen3, whisper, nomic-embed), Notion (Leads/Content-Ablage),
 DWD/RainViewer (Radar), MT5 (Trading-Demo).
+
+## Aktueller Reparaturauftrag
+
+Lokaler Quellstand ist maßgeblich. GUI-Beenden, Dolphin-Standard mit Rückkehr nach Aufträgen und abbrechbare Sprachausgabe werden über einen PR korrigiert. Prüfung und Ergebnisse stehen im Entscheidungslog.

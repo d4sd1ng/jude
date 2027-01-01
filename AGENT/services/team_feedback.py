@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,7 +53,9 @@ class FeedbackStore:
     @staticmethod
     def _schreiben(pfad: Path, eintraege: list[dict]) -> None:
         pfad.parent.mkdir(parents=True, exist_ok=True)
-        pfad.write_text(json.dumps(eintraege, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path = pfad.with_suffix(f".tmp-{uuid.uuid4().hex[:8]}")
+        temp_path.write_text(json.dumps(eintraege, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path.replace(pfad)
 
     @staticmethod
     def _kern(text: str) -> str:

@@ -31,9 +31,16 @@ task_types:
   # gesperrt/nicht erreichbar ist, bevor auf lokal (unzuverlaessig, siehe
   # Kommentar unten) zurueckgefallen wird - fuer die haeufigen/geringwertigen
   # Rollen reicht das guenstigste bezahlte Modell, kein hoeherer Rang noetig.
+  # cloud_ollama_kimi/deepseek/glm/minimax (13.09.2026, nach Tinos Ollama-
+  # Cloud-Top-up freigeschaltet) vor gptoss eingereiht - deutlich staerker
+  # bei gleichem $0-Preis, siehe Kommentar bei ihrer Definition in models.yaml.
   routine_dispatch:
     requires_tools: true
     tiers:
+      - cloud_ollama_kimi
+      - cloud_ollama_deepseek
+      - cloud_ollama_glm
+      - cloud_ollama_minimax
       - cloud_ollama_gptoss
       - cloud_ollama_nemotron_ultra
       - cloud_ollama_nemotron_super
@@ -51,6 +58,8 @@ task_types:
   content_drafting:
     requires_tools: true
     tiers:
+      - cloud_ollama_kimi
+      - cloud_ollama_glm
       - cloud_ollama_gptoss
       - cloud_openai_terra
       - cloud_openai_gpt54
@@ -94,6 +103,14 @@ task_types:
       - cloud_openai_gpt54
       - cloud_openai_terra
       - cloud_openai_gpt51
+      # kimi/glm VOR gptoss (13.09.2026, korrigiert - Tino: "shouldnt therre
+      # be another model before gptoss?"): beide sind deutlich staerker als
+      # gptoss bei gleichem $0-Preis (siehe models.yaml), standen hier aber
+      # trotzdem dahinter - widersprach der eigenen Begruendung, mit der sie
+      # in jeder anderen Kette VOR gptoss stehen. War in "quality first"
+      # (Punkt 1 oben) ohnehin die falsche Reihenfolge.
+      - cloud_ollama_kimi
+      - cloud_ollama_glm
       - cloud_ollama_gptoss
       - cloud_openai_astra
       - cloud_claude_fable
@@ -104,18 +121,28 @@ task_types:
   code_engineering:
     requires_tools: true
     tiers:
-      - local_qwen_coder
+      # local_qwen_coder stand hier vor gptoss (Rest der Kette unveraendert
+      # seit vor den Ollama-Cloud-Ergaenzungen) - widerspricht derselben
+      # Begruendung wie ueberall sonst: lokal (langsam, ein Request
+      # gleichzeitig) ist ueberall sonst die letzte Reserve, nicht die zweite
+      # Stufe (13.09.2026, gleicher Fehler wie bei judgment_review/kimi,
+      # Tino: "shouldnt therre be another model before gptoss?").
+      - cloud_ollama_kimi_code
+      - cloud_ollama_deepseek
       - cloud_ollama_gptoss
       - cloud_openai_terra
       - cloud_openai_gpt52
       - cloud_claude_sonnet
       - cloud_openai_gpt54
+      - local_qwen_coder
 
   # gpt-5.2 (11.09.2026) zwischen terra und Claude - ausreichend fuer
   # Bewertungs-/Score-Aufgaben, ohne gleich auf Claude zu eskalieren.
   data_analysis:
     requires_tools: true
     tiers:
+      - cloud_ollama_deepseek
+      - cloud_ollama_minimax
       - cloud_ollama_gptoss
       - cloud_openai_terra
       - cloud_openai_gpt52

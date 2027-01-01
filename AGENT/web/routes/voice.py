@@ -44,3 +44,8 @@ def voice_skip():
 @router.post("/api/voice/skip-all")
 def voice_skip_all():
     return voice_service.skip_all()
+
+
+@router.post("/api/voice/interrupt")
+def voice_interrupt():
+    return voice_service.interrupt()

@@ -35,6 +35,31 @@ class AgentBuilder:
     ESKALATIONS_MODELL = "cloud_openai_terra"
     #: Zweite Wahl, falls OpenAI selbst gerade nicht verfuegbar ist.
     ESKALATIONS_MODELL_ALT = "cloud_claude_sonnet"
+    #: Weitere Stufen, falls auch die beiden obigen gerade gesperrt sind -
+    #: live beobachtet 15.09.2026: OpenAI UND Anthropic waren gleichzeitig
+    #: gesperrt (Guthaben), UND der komplette ollama_cloud-Provider war es
+    #: ebenfalls (Tages-Kontingent erschoepft - noch am selben Vormittag
+    #: hatte cloud_ollama_kimi denselben Auftrag erfolgreich erledigt). Mit
+    #: nur zwei Stufen faellt brauchbares_modell() in so einem Fall komplett
+    #: auf eigenes_modell zurueck - "eskaliere" wird geloggt, aber es aendert
+    #: sich nichts, und ein hartnaeckiges Stueck (hier: Runde 125) bleibt auf
+    #: demselben Modell haengen, das es schon 100+ Runden lang nicht schafft.
+    #: cloud_openrouter_hermes/_dolphin sind im Router bereits als eigener,
+    #: unabhaengiger Provider hinterlegt (aktuell ohne Schluessel, also
+    #: enabled=False) - sobald einer eingetragen wird, greift diese Stufe
+    #: automatisch, ohne dass hier noch einmal etwas geaendert werden muss.
+    #: cloud_gemini_flash zuerst: einziger Provider hier, der live gemessen
+    #: (15.09.2026, mit echtem .env ueber load_dotenv()) tatsaechlich
+    #: gesperrt=False UND enabled=True war, WAEHREND openai/anthropic/
+    #: ollama_cloud alle drei gleichzeitig gesperrt waren - und der einzige
+    #: von den dreien, der den "tools"-Tag traegt (cloud_openrouter_hermes/
+    #: _dolphin tragen ihn nicht - ohne ihn wuerden einem Mitarbeiter wie
+    #: scraper, der notion_create etc. braucht, beim Bau die Werkzeuge
+    #: entzogen, siehe werkzeugfaehig-Pruefung unten). cloud_ollama_kimi/_glm
+    #: bleiben in der Kette fuer den Fall, dass ollama_cloud wieder aufmacht,
+    #: sind aber laut reference-ollama-keys (12.09.2026) auf dem Spare-Key
+    #: ohnehin abo-pflichtig ("requires a subscription or usage credits").
+    ESKALATIONS_MODELLE_WEITER = ("cloud_gemini_flash", "cloud_ollama_kimi", "cloud_ollama_glm")
     #: Ab wie vielen NICHT erfolgreich abgeschlossenen Laeufen IN FOLGE
     #: eskaliert wird. Bewusst niedrig (Tinos Vorgabe: "mehrere Fehler in
     #: Folge"), nicht bei einem einzelnen - ein 'teilweise' allein ist
@@ -116,7 +141,7 @@ class AgentBuilder:
             logger.info("%s: %s Laeufe in Folge nicht abgeschlossen - eskaliere diesen Lauf auf %s.",
                        spec["name"], self.ESKALATION_AB_FOLGEFEHLERN, self.ESKALATIONS_MODELL)
             modell = self.brauchbares_modell(self.ESKALATIONS_MODELL, self.ESKALATIONS_MODELL_ALT,
-                                             eigenes_modell)
+                                             *self.ESKALATIONS_MODELLE_WEITER, eigenes_modell)
         else:
             modell = self.brauchbares_modell(eigenes_modell)
         # Ein Mitarbeiter, dessen Modell keine Werkzeuge bedienen kann, bekommt
@@ -245,10 +270,18 @@ class AgentBuilder:
                 # nie das Muster ueber die vorherigen Runden - er konnte nicht
                 # erkennen, ob er denselben Einwand wiederholt uebersieht
                 # (gemessen 07.09.2026: Runde 11, verlauf zeigte dasselbe wie
-                # Runde 1 nie ausgewertet). Ab Runde 3 wird das explizit dazu-
-                # gegeben, nicht schon ab Runde 1 - dort ist die aktuelle
-                # Anmerkung allein noch genug Kontext.
-                if r["runde"] >= 3 and r.get("verlauf"):
+                # Runde 1 nie ausgewertet). Bis 13.09.2026 stand hier zusaetzlich
+                # "runde >= 3", als muesste man die ersten beiden Runden extra
+                # abschirmen - dabei fuellt erledigt() (services/review.py)
+                # 'verlauf' schon bei der ERSTEN Ueberarbeitung: Runde 2 hat
+                # Runde 1s Anmerkung dort bereits stehen. Die zusaetzliche
+                # Bedingung blendete genau diese erste, oft entscheidende
+                # Wiederholung aus - ein in Runde 1 bemaengelter Punkt (z.B.
+                # Wortfilter) konnte in Runde 2 unbemerkt zurueckkehren, waehrend
+                # die Ueberarbeitung nur die in Runde 2 GENANNTE Anmerkung im
+                # Blick hatte. 'verlauf' ist bei Runde 1 ohnehin leer - die
+                # Bedingung "gibt es ueberhaupt Historie" reicht allein.
+                if r.get("verlauf"):
                     zeile += f"\n  BISHERIGE RUNDEN (Muster erkennen, nicht denselben Fehler wiederholen):\n  {r['verlauf'].strip()}"
                 if r.get("inhalt"):
                     indented = r['inhalt'][:1500].replace('\n', '\n  ')

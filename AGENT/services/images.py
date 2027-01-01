@@ -171,7 +171,8 @@ class ImageService:
         return self._save(self._first_b64(data), prompt, size, "generiert")
 
     def edit(self, image: bytes, prompt: str, filename: str = "bild.png",
-             mask: bytes | None = None, size: str | None = None) -> dict:
+             mask: bytes | None = None, size: str | None = None,
+             background: str = "transparent") -> dict:
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("Für die Bildbearbeitung wird eine Anweisung benötigt.")
@@ -192,8 +193,14 @@ class ImageService:
             # Alpha-Kanal), obwohl der Prompt "transparent" nirgends
             # ausschloss - implizit erhofft ist hier so wenig zuverlaessig wie
             # bei generate().
+            # 'background' ist seit 13.09.2026 ein Parameter, nicht mehr fest
+            # "transparent": eine echte, bereits freigegebene Hintergrund-
+            # Aufnahme (austausch/.../karussell/empty_green/) zu bearbeiten,
+            # OHNE ihren eigenen Hintergrund durch Transparenz zu ersetzen,
+            # braucht "opaque" - der bisherige feste Wert haette genau die
+            # Aufnahme zerstoert, die eigentlich wiederverwendet werden soll.
             data={"model": self.model, "prompt": prompt, "size": size, "n": 1,
-                 "quality": os.getenv("JUDE_IMAGE_QUALITY", "high"), "background": "transparent"},
+                 "quality": os.getenv("JUDE_IMAGE_QUALITY", "high"), "background": background},
             files=files,
             timeout=self.timeout,
         ), self.timeout + 30)

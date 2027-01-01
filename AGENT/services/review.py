@@ -26,10 +26,38 @@ Nichts hiervon veröffentlicht oder versendet etwas — das bleibt Tinos Sache.
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 
 from services.database import connection
+
+# offene_gleiche() (weiter unten) verglich Titel bis 14.09.2026 nur per
+# lower() - exaktes Byte-fuer-Byte-Match. Live beobachtet: dieselbe "GPT-6
+# Astra"-Post-Idee existierte als DREI voellig getrennte Zeilen ueber drei
+# Tage, weil der Bindestrich in "GPT-6" mal ein gewoehnlicher Bindestrich
+# (U+002D), mal ein Non-Breaking-Hyphen (U+2011) war, und weil eine Zeile
+# manuell "(Runde 23)" an den Titel angehaengt bekam, um die Rundenzahl
+# selbst mitzuzaehlen, statt sich auf die echte runde-Spalte zu verlassen.
+# Jede so entstandene "neue" Zeile begann bei runde=1, verlauf='' - komplett
+# ohne die Historie/verlauf der vorherigen Versuche, obwohl inhaltlich
+# dieselbe Sache gemeint war (der Mechanismus hinter den beobachteten
+# 23-/26-Runden-Haengern war darum oft gar nicht "26 echte Runden", sondern
+# mehrere unabhaengige Neustarts bei je 1, die einander nie sahen).
+_TITEL_BINDESTRICHE = str.maketrans({
+    "‐": "-", "‑": "-", "‒": "-", "–": "-",
+    "—": "-", "―": "-", "−": "-",
+})
+_RUNDE_ANHANG = re.compile(r"\s*[\(\[]\s*runde\s*\d+\s*[\)\]]\s*$", re.IGNORECASE)
+
+
+def _titel_normalisiert(titel: str) -> str:
+    text = str(titel).translate(_TITEL_BINDESTRICHE)
+    text = text.replace(" ", " ").replace("\xa0", " ")
+    text = _RUNDE_ANHANG.sub("", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
 
 #: Was ein Mitarbeiter vorlegen kann.
 ARTEN = {"post", "email", "newsletter", "sequenz", "dokument", "recherche",
@@ -43,36 +71,70 @@ COCKPIT_ARTEN = ("grafik", "post", "email", "newsletter")
 
 
 class ReviewQueue:
-    @staticmethod
-    def _ensure() -> None:
-        with connection() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS reviews(
-                id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
-                agent TEXT NOT NULL, person TEXT,
-                art TEXT NOT NULL, titel TEXT NOT NULL,
-                inhalt TEXT NOT NULL DEFAULT '', quelle TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'offen',
-                anmerkung TEXT NOT NULL DEFAULT '',
-                verlauf TEXT NOT NULL DEFAULT '',
-                score INTEGER,
-                entschieden_am TEXT, runde INTEGER NOT NULL DEFAULT 1)""")
-            # Bestandsmigration: verlauf-Spalte nachrüsten (haelt die
-            # Beanstandungs-Historie; erledigt() loeschte sie frueher).
-            spalten = [z[1] for z in db.execute("PRAGMA table_info(reviews)")]
-            if "verlauf" not in spalten:
-                db.execute("ALTER TABLE reviews ADD COLUMN verlauf TEXT NOT NULL DEFAULT ''")
-            if "score" not in spalten:
-                db.execute("ALTER TABLE reviews ADD COLUMN score INTEGER")
-            if "entschieden_von" not in spalten:
-                # Ohne dieses Feld ist 'revision' nicht von 'wer hat das
-                # entschieden' zu unterscheiden: Renates Zurueckweisung und
-                # Tinos eigene sehen in status/anmerkung identisch aus. Die
-                # Oberflaeche behalf sich bisher mit einem rein clientseitigen,
-                # nicht dauerhaften Ausschluss (verschwand bei jedem Reload
-                # wieder - 07.09.2026, "every bullshit is again in my queue").
-                db.execute("ALTER TABLE reviews ADD COLUMN entschieden_von TEXT NOT NULL DEFAULT ''")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status)")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_reviews_agent ON reviews(agent)")
+    #: Ab dieser Rundenzahl gilt ein Stueck als moeglicherweise strukturell
+    #: festgefahren, nicht mehr als normale Qualitaetsverbesserung unterwegs.
+    #: Die Modell-Eskalation (team_builder.py, ab Runde 3) bekommt bis hierher
+    #: reichlich Gelegenheit, ein echtes Qualitaetsproblem zu loesen - bleibt
+    #: ein Stueck trotzdem hier, ist mit hoher Wahrscheinlichkeit KEIN
+    #: Qualitaetsproblem mehr die Ursache, denn ein staerkeres Modell kann
+    #: eine kaputte deterministische Pruefung oder einen Titel-Mismatch
+    #: zwischen zwei Rollen nicht "wegloesen", egal wie gut es schreibt. Live
+    #: beobachtet 15.09.2026: ein Onepager erreichte Runde 84, weil das
+    #: Bild-Pflicht-Gate ein laengst fertiges Bild wegen abweichender
+    #: Titel-Schreibweise nie erkannte - kein Modell haette das je geloest,
+    #: und niemand bemerkte es, weil nichts ausserhalb der normalen
+    #: Revisions-Benachrichtigung darauf hinwies.
+    STAU_SCHWELLE = 15
+
+    _ENSURED_LOCK = threading.Lock()
+    _ENSURED_DBS: set[str] = set()
+
+    @classmethod
+    def _ensure(cls) -> None:
+        from services.database import DB_PATH
+        db_key = str(DB_PATH)
+        with cls._ENSURED_LOCK:
+            if db_key in cls._ENSURED_DBS:
+                return
+            with connection() as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS reviews(
+                    id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+                    agent TEXT NOT NULL, person TEXT,
+                    art TEXT NOT NULL, titel TEXT NOT NULL,
+                    inhalt TEXT NOT NULL DEFAULT '', quelle TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'offen',
+                    anmerkung TEXT NOT NULL DEFAULT '',
+                    verlauf TEXT NOT NULL DEFAULT '',
+                    score INTEGER,
+                    entschieden_am TEXT, runde INTEGER NOT NULL DEFAULT 1)""")
+                spalten = [z[1] for z in db.execute("PRAGMA table_info(reviews)")]
+                def _safe_alter(col: str, decl: str) -> None:
+                    try:
+                        db.execute(f"ALTER TABLE reviews ADD COLUMN {col} {decl}")
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column name" not in str(exc).lower():
+                            raise
+
+                if "verlauf" not in spalten:
+                    _safe_alter("verlauf", "TEXT NOT NULL DEFAULT ''")
+                if "score" not in spalten:
+                    _safe_alter("score", "INTEGER")
+                if "entschieden_von" not in spalten:
+                    _safe_alter("entschieden_von", "TEXT NOT NULL DEFAULT ''")
+                if "verfasst_von" not in spalten:
+                    _safe_alter("verfasst_von", "TEXT NOT NULL DEFAULT ''")
+                if "post_typ" not in spalten:
+                    _safe_alter("post_typ", "TEXT NOT NULL DEFAULT ''")
+                if "hook" not in spalten:
+                    _safe_alter("hook", "TEXT NOT NULL DEFAULT ''")
+                    _safe_alter("cta", "TEXT NOT NULL DEFAULT ''")
+                    _safe_alter("folien", "TEXT NOT NULL DEFAULT ''")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status)")
+                db.execute("CREATE INDEX IF NOT EXISTS idx_reviews_agent ON reviews(agent)")
+                db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_offen_dedup
+                    ON reviews(agent, art, titel COLLATE NOCASE)
+                    WHERE status IN ('pruefung','revision','offen') AND art != 'grafik'""")
+            cls._ENSURED_DBS.add(db_key)
 
     def __init__(self):
         self._ensure()
@@ -80,8 +142,27 @@ class ReviewQueue:
     # ---------------------------------------------------------- Mitarbeiter
 
     def vorlegen(self, agent: str, art: str, titel: str, inhalt: str = "",
-                 quelle: str = "", person: str | None = None) -> dict:
-        """Ein fertiges Erzeugnis zur Abnahme melden. Blockiert nicht."""
+                 quelle: str = "", person: str | None = None, post_typ: str = "",
+                 verfasst_von: str = "", hook: str = "", cta: str = "",
+                 folien: list[str] | None = None) -> dict:
+        """Ein fertiges Erzeugnis zur Abnahme melden. Blockiert nicht.
+
+        ``post_typ`` (nur fuer art='post' relevant: 'Text'/'Karussell'/
+        'Story'/'Reel'/'Umfrage', siehe Notion-Feld 'Post-Typ') legt fest,
+        welche Bild-Pflicht-Regel im Gate greift - ohne dieses Feld liess
+        sich ein Karussell (mehrere Bilder noetig) nicht von einem Reel
+        (Video, kein Bild moeglich) unterscheiden.
+
+        ``verfasst_von`` haelt fest, wer den Text tatsaechlich geschrieben hat,
+        falls das vom einreichenden ``agent`` abweicht (Ghostwriting ueber
+        write_copy) - leer, wenn beide identisch sind.
+
+        ``hook``/``cta``/``folien`` (nur art='post'): der Hook (erste Zeile)
+        und die CTA-Zeile einzeln benannt statt nur irgendwo in ``inhalt``
+        vergraben - macht beide einzeln pruefbar (Gate: Hook vorhanden, CTA
+        wortgleich mit marke.HAUPT_CTA). ``folien`` (nur Karussell) ist die
+        Liste der einzelnen Folientexte als JSON gespeichert - macht die
+        Bild-Anzahl-Pruefung im Gate exakt statt nur "mindestens 2"."""
         art = str(art).strip().lower()
         if art not in ARTEN:
             raise ValueError(f"Art muss eine von {sorted(ARTEN)} sein.")
@@ -89,12 +170,32 @@ class ReviewQueue:
         if not titel:
             raise ValueError("Ohne Titel kann Tino nichts abnehmen.")
         eintrag_id = uuid.uuid4().hex[:12]
-        with connection() as db:
-            db.execute(
-                "INSERT INTO reviews(id,created_at,agent,person,art,titel,inhalt,quelle,status) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
-                (eintrag_id, datetime.now(timezone.utc).isoformat(), agent, person,
-                 art, titel[:300], str(inhalt)[:12000], str(quelle)[:500], "pruefung"))
+        folien_json = json.dumps([str(f).strip() for f in folien if str(f).strip()]) if folien else ""
+        try:
+            with connection() as db:
+                db.execute(
+                    "INSERT INTO reviews(id,created_at,agent,person,art,titel,inhalt,quelle,status,"
+                    "post_typ,verfasst_von,hook,cta,folien) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (eintrag_id, datetime.now(timezone.utc).isoformat(), agent, person,
+                     art, titel[:300], str(inhalt)[:12000], str(quelle)[:500], "pruefung",
+                     str(post_typ).strip()[:30], str(verfasst_von).strip()[:40],
+                     str(hook).strip()[:300], str(cta).strip()[:200], folien_json))
+        except sqlite3.IntegrityError:
+            # Der Unique-Index hat zugeschlagen: ein paralleler Aufruf war
+            # schneller. Statt zu scheitern, dessen Zeile zurueckgeben - exakt
+            # das Verhalten, das offene_gleiche() ohnehin liefern sollte, nur
+            # race-sicher (derselbe Fix wie Auftragsbuch.erteilen()).
+            with connection() as db:
+                row = db.execute(
+                    "SELECT id, art, titel, status, runde FROM reviews "
+                    "WHERE agent=? AND art=? AND lower(titel)=lower(?) "
+                    "AND status IN ('pruefung','revision','offen') "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    (agent, art, titel[:300])).fetchone()
+            if row is None:
+                raise
+            return {"vorgelegt": True, "id": row["id"], "art": row["art"], "titel": row["titel"][:120],
+                    "hinweis": "Lag bereits vor (paralleler Lauf war schneller) - diese Zeile wird verwendet."}
         return {"vorgelegt": True, "id": eintrag_id, "art": art, "titel": titel[:120],
                 "hinweis": "Geht zur Prüfung an Jude. Arbeite weiter."}
 
@@ -150,17 +251,32 @@ class ReviewQueue:
         Karten gleichzeitig bei Renate/Tino). 'abgenommen' bleibt bewusst
         aussen vor: ein bereits von Tino abgeschlossenes Stueck soll ein
         spaeterer, echter neuer Tagesbericht NICHT stillschweigend ueberschreiben.
+
+        Der Titel-Abgleich lief bis 14.09.2026 nur ueber SQL ``lower()`` -
+        Byte-fuer-Byte-Gleichheit nach Kleinschreibung. Verschiedene
+        Bindestrich-Unicodezeichen (gewoehnlicher Bindestrich vs. Non-
+        Breaking-Hyphen, siehe _titel_normalisiert() oben) oder ein manuell
+        angehaengtes "(Runde N)" liessen den Abgleich fehlschlagen, obwohl
+        inhaltlich dieselbe Sache gemeint war - live beobachtet bei derselben
+        "GPT-6 Astra"-Postidee als drei getrennten Zeilen ueber drei Tage.
+        Der Normalisierungs-Vergleich laeuft darum jetzt in Python statt in
+        SQL (Unicode-Uebersetzungstabellen lassen sich in SQLite nicht
+        portabel abbilden); die Kandidatenmenge pro Mitarbeiter/Art ist klein
+        genug, dass das kein Performance-Thema ist.
         """
         titel = str(titel).strip()[:300]
         if not titel:
             return None
+        ziel = _titel_normalisiert(titel)
         with connection() as db:
-            row = db.execute(
+            kandidaten = db.execute(
                 "SELECT id,art,titel,status,runde FROM reviews "
-                "WHERE agent=? AND art=? AND lower(titel)=lower(?) "
-                "AND status IN ('pruefung','revision','offen') ORDER BY created_at LIMIT 1",
-                (agent, str(art).strip().lower(), titel)).fetchone()
-        return dict(row) if row else None
+                "WHERE agent=? AND art=? AND status IN ('pruefung','revision','offen') "
+                "ORDER BY created_at", (agent, str(art).strip().lower())).fetchall()
+        for row in kandidaten:
+            if _titel_normalisiert(row["titel"]) == ziel:
+                return dict(row)
+        return None
 
     def anzahl_wortgleich(self, agent: str, art: str, ausser_id: str, inhalt: str,
                          status_liste: tuple[str, ...] = ("offen", "abgenommen", "pruefung")) -> int:
@@ -227,6 +343,26 @@ class ReviewQueue:
             Auftragsbuch().sync_von_review(review_id, "abgenommen")
         except Exception:
             pass
+        # austausch/vom-team/ ist ausdruecklich die Warteflaeche VOR der
+        # Freigabe (siehe tools/austausch.py, Ordner-Kommentar) - mit einem
+        # eigenen 'freigegeben'-Ordner und einer eigenen freigeben()-Funktion
+        # dafuer. Live beobachtet: dieser Ordner blieb seit seiner Anlage
+        # komplett leer - niemand rief freigeben() je auf, Dateien blieben
+        # dauerhaft in vom-team/ liegen, oft mit "final"/"revision_final" im
+        # Dateinamen, obwohl der Ordner selbst weiterhin "noch nicht
+        # freigegeben" bedeutete (Tino, 15.09.2026: "content is putting
+        # documents ito folder they dont allowed to unill approval"). Die
+        # Abnahme HIER ist der reale Freigabe-Moment - verschiebt jetzt jede
+        # in 'quelle' genannte vom-team-Datei automatisch mit, statt auf
+        # einen nie benutzten manuellen Schritt zu warten.
+        from tools.austausch import freigeben as _vom_team_freigeben
+        for pfad in str(result.get("quelle") or "").split(","):
+            pfad = pfad.strip()
+            if "austausch/vom-team/" in pfad:
+                try:
+                    _vom_team_freigeben(pfad.split("austausch/vom-team/", 1)[1])
+                except Exception:
+                    pass  # eine Datei fehlt/liegt schon woanders - die naechste trotzdem versuchen
         return result
 
     def revision(self, review_id: str, anmerkung: str, akteur: str = "") -> dict:
@@ -240,6 +376,27 @@ class ReviewQueue:
             Auftragsbuch().sync_von_review(review_id, "revision")
         except Exception:
             pass
+        # Ein Vielfaches der Stau-Schwelle (nicht jede einzelne Runde
+        # darueber, das waere Alarm-Muedigkeit) - EIN klarer Hinweis an Tino
+        # statt eines endlosen, stillen Weiterbouncens. Gilt fuer jede
+        # Revisionsquelle gleich (deterministisches Gate, Renates aktive
+        # Pruefung, Tinos eigene Ablehnung) - _entscheiden() ist der einzige
+        # Ort, an dem jede von ihnen vorbeikommt.
+        runde = result.get("runde") or 0
+        if runde >= self.STAU_SCHWELLE and runde % self.STAU_SCHWELLE == 0:
+            try:
+                from services.notifications import NotificationService
+                NotificationService().create(
+                    "festgefahren",
+                    f"Moeglicherweise festgefahren (Runde {runde}): {result['titel'][:70]}",
+                    f"'{result['titel']}' von {result.get('person') or result['agent']} wurde "
+                    f"bereits {runde}x zurueckgewiesen, ohne durchzukommen. Die Modell-Eskalation "
+                    f"greift seit Runde 3 und half hier offenbar nicht mehr weiter - das spricht "
+                    f"eher fuer ein strukturelles Problem (Titel-Mismatch zwischen zwei Rollen, "
+                    f"ein kaputtes Gate, eine unmoegliche Anforderung) als fuer eine "
+                    f"Qualitaetsfrage. Direkt ansehen statt weiter automatisch bouncen zu lassen.")
+            except Exception:
+                pass
         # Sofort nachfassen statt auf den naechsten Poll-Tick zu warten
         # (11.09.2026 - Tino: eine Revision soll nicht liegen bleiben).
         try:
@@ -254,7 +411,9 @@ class ReviewQueue:
         return result
 
     def erledigt(self, review_id: str, inhalt: str | None = None,
-                 titel: str | None = None, quelle: str | None = None) -> dict:
+                 titel: str | None = None, quelle: str | None = None,
+                 hook: str | None = None, cta: str | None = None,
+                 folien: list[str] | None = None) -> dict:
         """Der Mitarbeiter hat die Revision eingearbeitet.
 
         Zurück auf ``pruefung``, nicht direkt zu Tino: auch die zweite Fassung
@@ -278,6 +437,8 @@ class ReviewQueue:
                 raise KeyError("Unbekannte Vorlage.")
             if zeile["status"] == "abgenommen":
                 raise ValueError("Diese Vorlage ist bereits abgenommen – lege eine neue Vorlage an.")
+            folien_json = (json.dumps([str(f).strip() for f in folien if str(f).strip()])
+                          if folien else None)
             db.execute(
                 "UPDATE reviews SET "
                 "verlauf = CASE WHEN anmerkung != '' "
@@ -285,11 +446,15 @@ class ReviewQueue:
                 "ELSE verlauf END, "
                 "status='pruefung', runde=runde+1, anmerkung='', "
                 "inhalt=COALESCE(?,inhalt), titel=COALESCE(?,titel), "
-                "quelle=COALESCE(?,quelle), entschieden_am=NULL, entschieden_von='' "
+                "quelle=COALESCE(?,quelle), hook=COALESCE(?,hook), cta=COALESCE(?,cta), "
+                "folien=COALESCE(?,folien), entschieden_am=NULL, entschieden_von='' "
                 "WHERE id=?",
                 (str(inhalt)[:12000] if inhalt else None,
                  str(titel)[:300] if titel else None,
-                 str(quelle)[:500] if quelle else None, review_id))
+                 str(quelle)[:500] if quelle else None,
+                 str(hook)[:300] if hook else None,
+                 str(cta)[:200] if cta else None,
+                 folien_json, review_id))
         return self.zeigen(review_id)
 
     def _entscheiden(self, review_id: str, status: str, anmerkung: str, akteur: str = "") -> dict:
