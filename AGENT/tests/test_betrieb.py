@@ -624,6 +624,78 @@ def test_pipeline_json_gate_laesst_gueltige_rangliste_durch(tmp_path, monkeypatc
 
 # --------------------------------- Text ohne passendes Bild/Layout (12.09.2026)
 
+def test_prompt_diagnose_wird_zur_revision_statt_abgenommen(tmp_path, monkeypatch):
+    """team_builder.py verbietet einen Bericht ueber die eigene Arbeit als
+    Abnahme-Erzeugnis schon per Prompt-Text ("KEINE ABNAHME-VORLAGE"), aber
+    unerzwungen - live beobachtet 13./14.09.2026 bei social UND scraper
+    unabhaengig voneinander, je eine 'Prompt-Diagnose ...'-Vorlage."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen("scraper", "dokument", "Prompt-Diagnose Scraper – Analyse & Verbesserung",
+                             "Problem: liefert Fliesstext statt JSON. Ursachen: ... Massnahmen: ...")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("scraper")
+
+    assert [e["grund"] for e in ergebnis] == ["selbstdiagnose_statt_abnahme"]
+    anmerkung = queue.offene_revisionen("scraper")[0]["anmerkung"]
+    assert "report_to_tino" in anmerkung
+
+
+def test_tagesbericht_wird_zur_revision_statt_abgenommen(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    queue.vorlegen("outreach", "dokument", "Tagesbericht – 14.09.2026",
+                   "Heute wurden 12 Kontakte geprueft, 3 davon qualifiziert.")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("outreach")
+
+    assert [e["grund"] for e in ergebnis] == ["selbstdiagnose_statt_abnahme"]
+
+
+def test_projektleitung_darf_andere_rollen_diagnostizieren(tmp_path, monkeypatch):
+    """Anders als social/scraper (siehe oben) diagnostiziert projektleitung
+    hier eine ANDERE Rolle (content), nicht sich selbst - das ist echte
+    Qualitaetssicherungsarbeit, keine Selbstdiagnose. Live in der Datenbank
+    bestaetigt: genau dieses Muster ('Prompt-Diagnose content: ...',
+    'Prompt-Diagnose designer: ...') wurde bereits mehrfach von Tino
+    abgenommen."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen("projektleitung", "dokument",
+                             "Prompt-Diagnose content: Wortfilter dauerhaft absichern",
+                             "Problem: content verletzt wiederholt den Wortfilter. Ursachen: ... "
+                             "Massnahmen: ...")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("projektleitung")
+
+    assert "selbstdiagnose_statt_abnahme" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_echtes_dokument_mit_diagnose_im_fliesstext_bleibt_unberuehrt(tmp_path, monkeypatch):
+    """Nur der TITEL zaehlt, nicht jedes Vorkommen des Wortes 'Diagnose' im
+    Text - ein echter Blogartikel ueber KI-Diagnosesysteme etwa darf nicht
+    faelschlich als Selbstbericht abgewiesen werden."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen("content", "dokument", "Wie KI-Diagnosesysteme den Mittelstand veraendern",
+                             "Ein laengerer Blog-Artikel ganz ohne Bildpflicht, der Diagnosesysteme "
+                             "als Thema behandelt, nicht die eigene Arbeit.")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("content")
+
+    assert "selbstdiagnose_statt_abnahme" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
 def test_post_ohne_bild_wird_zur_revision(tmp_path, monkeypatch):
     """social legt einen LinkedIn-Post als reinen Text vor (art='post', wie
     vorgesehen - Heike legt das Bild als eigene 'grafik'-Vorlage nach). Ohne
@@ -664,6 +736,53 @@ def test_post_mit_passendem_bild_von_designer_besteht_das_gate(tmp_path, monkeyp
     assert queue.zeigen(vorlage["id"])["status"] != "revision"
 
 
+def test_onepager_mit_abweichendem_aber_erkennbarem_bildtitel_besteht_das_gate(tmp_path, monkeypatch):
+    """Live beobachtet 15.09.2026: content (Stefan) informierte designer per
+    inform_colleague ueber 'Effizienz im Kundenservice durch KI-gestützte
+    Chatbots', legte den Onepager selbst aber unter '... – Onepager KW 36'
+    vor - zwei verschiedene Titel fuer dieselbe Sache, nie abgeglichen.
+    designer reichte ihr Bild folgerichtig unter 'Nurovelle: Effizienz im
+    Kundenservice durch KI-gestützte Chatbots' ein - keiner der drei Titel
+    ist wortgleich mit einem anderen, aber alle drei meinen dieselbe Sache.
+    Das Gate liess den Onepager deshalb 84 Runden lang auf ein Bild warten,
+    das laengst vorlag."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen(
+        "content", "dokument",
+        "Effizienz im Kundenservice durch KI-gestützte Chatbots – Onepager KW 36",
+        "Titel: ...\nUntertitel: ...\nAbschnitt 1 - ...")
+    queue.vorlegen("designer", "grafik", "Nurovelle: Effizienz im Kundenservice durch KI-gestützte Chatbots",
+                   quelle="austausch/bilder/chatbots_onepager.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("content")
+
+    assert "kein_passendes_bild" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_onepager_mit_wirklich_anderem_bildtitel_wird_weiter_zur_revision(tmp_path, monkeypatch):
+    """Die fuzzy Titel-Erkennung darf nicht so grosszuegig werden, dass ein
+    Bild fuer ein VOELLIG anderes Stueck faelschlich als passend gilt."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen(
+        "content", "dokument",
+        "Effizienz im Kundenservice durch KI-gestützte Chatbots – Onepager KW 36",
+        "Titel: ...\nUntertitel: ...\nAbschnitt 1 - ...")
+    queue.vorlegen("designer", "grafik", "Karussell: 5 Wege zu mehr Automatisierung",
+                   quelle="austausch/bilder/karussell.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("content")
+
+    assert [e["grund"] for e in ergebnis] == ["kein_passendes_bild"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
 def test_onepager_dokument_ohne_layout_wird_zur_revision(tmp_path, monkeypatch):
     """content legt die Gliederung eines Onepagers als reinen Text vor
     (art='dokument', wie vorgesehen). Ohne Heikes grafik_onepager-Layout
@@ -698,6 +817,210 @@ def test_blogartikel_dokument_bleibt_von_der_bildpruefung_unberuehrt(tmp_path, m
     dienst = SubAgentService.__new__(SubAgentService)
 
     ergebnis = dienst._chefpruefung("content")
+
+    assert "kein_passendes_bild" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_karussell_mit_nur_einem_folienbild_wird_zur_revision(tmp_path, monkeypatch):
+    """Ein Karussell braucht mehrere Folienbilder, nicht nur eines - bis
+    13.09.2026 behandelte das Gate jeden 'post' gleich und liess ein
+    Karussell schon mit einer einzigen passenden 'grafik'-Zeile durch."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "5 Wege zu mehr Effizienz im Mittelstand"
+    vorlage = queue.vorlegen("social", "post", titel, "Folie 1 ... Folie 5 ...",
+                             post_typ="Karussell")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/folie1.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert [e["grund"] for e in ergebnis] == ["kein_passendes_bild"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
+def test_karussell_mit_mehreren_folienbildern_besteht_das_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "5 Wege zu mehr Effizienz im Mittelstand"
+    vorlage = queue.vorlegen("social", "post", titel, "Folie 1 ... Folie 5 ...",
+                             post_typ="Karussell")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/folie1.png")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/folie2.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert "kein_passendes_bild" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_mehrere_gleichzeitige_probleme_werden_in_einer_runde_gemeinsam_gemeldet(tmp_path, monkeypatch):
+    """Der eigentliche Kern des 14.09.2026-Umbaus: bis dahin stoppte pruefen()
+    beim ERSTEN gefundenen Problem (continue) - ein Stueck mit z.B. gleichzeitig
+    einem Wortfilter-Verstoss UND fehlendem Bild erfuhr vom zweiten Problem erst
+    eine ganze Revisionsrunde spaeter, nachdem das erste behoben war. Genau das
+    erklaerte die beobachteten 30+-Runden-Haenger (Onepager, 12.09.2026). Dieser
+    Post verletzt BEIDES gleichzeitig - beide muessen in EINER Revision stehen."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "Testpost mit zwei Problemen"
+    vorlage = queue.vorlegen("social", "post", titel,
+                             "Dieser Beitrag nutzt ein verbotenes Tool und keine Grafik dazu.")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert ergebnis == [{"id": vorlage["id"], "urteil": "revision", "grund": "wortfilter,kein_passendes_bild"}]
+    anmerkung = queue.offene_revisionen("social")[0]["anmerkung"]
+    assert "2 Probleme gefunden" in anmerkung
+    assert "1. Wortfilter" in anmerkung
+    assert "2. Kein Bild/Layout vorhanden" in anmerkung
+
+
+def test_karussell_mit_deklarierter_folienzahl_verlangt_genau_diese_anzahl(tmp_path, monkeypatch):
+    """Ist 'folien' gesetzt (Stufe 5 der strukturierten Pipeline, 13.09.2026),
+    zaehlt die tatsaechliche Folienzahl statt der pauschalen "mindestens 2" -
+    5 deklarierte Folien mit nur 3 Bildern sind noch nicht fertig."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "5 Wege zu mehr Effizienz im Mittelstand"
+    vorlage = queue.vorlegen("social", "post", titel, "Folie 1 ... Folie 5 ...",
+                             post_typ="Karussell", folien=["F1", "F2", "F3", "F4", "F5"])
+    for n in (1, 2, 3):
+        queue.vorlegen("designer", "grafik", titel, quelle=f"austausch/bilder/folie{n}.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert [e["grund"] for e in ergebnis] == ["kein_passendes_bild"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
+def test_karussell_mit_deklarierter_folienzahl_besteht_bei_exakter_anzahl(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "5 Wege zu mehr Effizienz im Mittelstand"
+    vorlage = queue.vorlegen("social", "post", titel, "Folie 1 ... Folie 5 ...",
+                             post_typ="Karussell", folien=["F1", "F2", "F3"])
+    for n in (1, 2, 3):
+        queue.vorlegen("designer", "grafik", titel, quelle=f"austausch/bilder/folie{n}.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert "kein_passendes_bild" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_hook_der_nicht_am_anfang_von_inhalt_steht_wird_zur_revision(tmp_path, monkeypatch):
+    """hook/cta (13.09.2026) sind eigene, einzeln benannte Felder statt nur
+    irgendwo im freien Text vergraben - der Hook muss aber tatsaechlich der
+    Beitragsanfang sein, keine losgeloeste Notiz daneben."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "Testpost"
+    vorlage = queue.vorlegen("social", "post", titel,
+                             "Ein ganz anderer Text beginnt hier, ohne den angegebenen Hook.",
+                             hook="Das hier ist der Hook")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/motiv.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert [e["grund"] for e in ergebnis] == ["hook_inkonsistent"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
+def test_hook_am_anfang_von_inhalt_besteht_das_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "Testpost"
+    vorlage = queue.vorlegen("social", "post", titel,
+                             "Das hier ist der Hook. Und hier geht der Beitrag weiter mit mehr Text.",
+                             hook="Das hier ist der Hook")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/motiv.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert "hook_inkonsistent" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_abweichende_cta_wird_zur_revision(tmp_path, monkeypatch):
+    """Der Haupt-CTA ist laut Markenregeln wortgleich zu verwenden, keine
+    eigene Formulierung - marke.HAUPT_CTA ist der einzige gueltige Wortlaut."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    titel = "Testpost"
+    vorlage = queue.vorlegen("social", "post", titel,
+                             "Beitragstext. Jetzt kostenlose Analyse sichern!",
+                             cta="Jetzt kostenlose Analyse sichern")
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/motiv.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert [e["grund"] for e in ergebnis] == ["cta_abweichend"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
+def test_cta_die_nicht_im_text_auftaucht_wird_zur_revision(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    from services.marke import HAUPT_CTA
+    queue = ReviewQueue()
+    titel = "Testpost"
+    vorlage = queue.vorlegen("social", "post", titel, "Beitragstext ohne jede CTA-Zeile.",
+                             cta=HAUPT_CTA)
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/motiv.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert [e["grund"] for e in ergebnis] == ["cta_inkonsistent"]
+    assert queue.zeigen(vorlage["id"])["status"] == "revision"
+
+
+def test_exakte_cta_im_text_besteht_das_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    from services.marke import HAUPT_CTA
+    queue = ReviewQueue()
+    titel = "Testpost"
+    vorlage = queue.vorlegen("social", "post", titel, f"Beitragstext. {HAUPT_CTA}!", cta=HAUPT_CTA)
+    queue.vorlegen("designer", "grafik", titel, quelle="austausch/bilder/motiv.png")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
+
+    assert "cta_abweichend" not in [e.get("grund") for e in ergebnis]
+    assert "cta_inkonsistent" not in [e.get("grund") for e in ergebnis]
+    assert queue.zeigen(vorlage["id"])["status"] != "revision"
+
+
+def test_reel_braucht_kein_bild(tmp_path, monkeypatch):
+    """Ein Reel liefert ein Skript/Storyboard als Text - dieses System hat
+    kein Werkzeug, das ein Video erzeugt, ein Reel auf ein passendes 'grafik'-
+    Bild zu pruefen haette es strukturell nie bestehen lassen koennen."""
+    monkeypatch.setattr("services.team.DATA_DIR", tmp_path)
+    monkeypatch.setattr("services.team_feedback.DATA_DIR", tmp_path)
+    queue = ReviewQueue()
+    vorlage = queue.vorlegen("social", "post", "Reel: So laeuft ein KI-Agent in 30 Sekunden",
+                             "Szene 1: ... Szene 2: ... Schnitt ...", post_typ="Reel")
+    dienst = SubAgentService.__new__(SubAgentService)
+
+    ergebnis = dienst._chefpruefung("social")
 
     assert "kein_passendes_bild" not in [e.get("grund") for e in ergebnis]
     assert queue.zeigen(vorlage["id"])["status"] != "revision"

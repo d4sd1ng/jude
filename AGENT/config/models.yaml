@@ -24,7 +24,7 @@ models:
 
   local_dolphin:
     provider: ollama
-    model_name: dolphin3:8b
+    model_name: dolphin-mistral:7b-v2
     cost_per_1k_input: 0.0
     cost_per_1k_output: 0.0
     avg_latency_ms: 300
@@ -288,6 +288,70 @@ models:
     context_length: 32768
     tags: [cloud, schnell, allgemein, tools]
     priority: 6
+
+  # Freigeschaltet 13.09.2026 durch Tinos Ollama-Cloud-Top-up (vorher "requires
+  # a subscription or usage credits" auf demselben Konto/Schluessel) - alle vier
+  # live gegen einen echten Tool-Aufruf geprueft (sauberes tool_calls-Objekt,
+  # gleicher Test wie bei gpt-oss:120b oben), context_length konservativ
+  # geschaetzt (nicht gemessen, wie bei den drei Nachbarn oben auch schon).
+  # Deutlich staerkere Modelle als das bisherige kostenlose Kontingent -
+  # priority entsprechend hoeher als gpt-oss/nemotron/gemma, aber unter allen
+  # bezahlten Cloud-Stufen (die bleiben erste Wahl, sobald sie wieder Guthaben
+  # haben).
+  cloud_ollama_kimi:
+    provider: ollama_cloud
+    model_name: kimi-k2.6
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    avg_latency_ms: 900
+    max_tokens: 8192
+    context_length: 131072
+    tags: [cloud, analyse, code, tools, agentisch, grosserkontext]
+    priority: 10
+
+  cloud_ollama_kimi_code:
+    provider: ollama_cloud
+    model_name: kimi-k2.7-code
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    avg_latency_ms: 900
+    max_tokens: 8192
+    context_length: 131072
+    tags: [cloud, code, tools, agentisch]
+    priority: 10
+
+  cloud_ollama_deepseek:
+    provider: ollama_cloud
+    model_name: deepseek-v4-flash:0731
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    avg_latency_ms: 700
+    max_tokens: 8192
+    context_length: 65536
+    tags: [cloud, schnell, analyse, code, tools]
+    priority: 9
+
+  cloud_ollama_glm:
+    provider: ollama_cloud
+    model_name: glm-5.1
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    avg_latency_ms: 800
+    max_tokens: 8192
+    context_length: 65536
+    tags: [cloud, analyse, code, tools, agentisch]
+    priority: 9
+
+  cloud_ollama_minimax:
+    provider: ollama_cloud
+    model_name: minimax-m2.7
+    cost_per_1k_input: 0.0
+    cost_per_1k_output: 0.0
+    avg_latency_ms: 800
+    max_tokens: 8192
+    context_length: 65536
+    tags: [cloud, analyse, code, tools, agentisch]
+    priority: 9
 
   # 02.09.2026: dolphin3.0-mistral-24b gibt es bei OpenRouter nicht mehr (nicht
   # in den 421 Katalogmodellen). Nachfolger derselben Familie, laut Anbieter

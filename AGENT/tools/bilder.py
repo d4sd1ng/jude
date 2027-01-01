@@ -18,6 +18,25 @@ def generate_image(prompt: str, size: str = "1024x1024", marke: bool = True) -> 
     return _images.generate(prompt, size, marke=marke)
 
 
+def bild_anpassen(pfad: str, prompt: str, groesse: str = "1024x1024") -> dict:
+    """Ein VORHANDENES, bereits freigegebenes Bild anpassen statt eines neuen
+    zu erzeugen - insbesondere fuer die vorbereiteten Karussell-/Story-
+    Hintergruende unter austausch/an-team/vorlagen/nurovelle/karussell/
+    empty_green/ (16 Motive, bereits im Markenstil, ohne Text). Ein solches
+    Motiv als Ausgangsbasis zu nehmen macht den Markenstil strukturell sicher,
+    statt bei jedem generate_image-Aufruf neu zu hoffen, dass BILD_STIL_SUFFIX
+    befolgt wird.
+    """
+    from pathlib import Path
+    from core.paths import JUDE_DIR
+    kandidat = Path(pfad)
+    ziel = kandidat if kandidat.is_absolute() else JUDE_DIR / pfad
+    if not ziel.is_file():
+        raise ValueError(f"Datei existiert nicht: {pfad}")
+    return _images.edit(ziel.read_bytes(), prompt, filename=ziel.name, size=groesse,
+                        background="opaque")
+
+
 def _svg_speichern(svg: str, kind: str, breite: int, hoehe: int) -> dict:
     """SVG-Grafiken (infografik/onepager) ablegen wie generate_image – und zu
     PNG rendern.
@@ -55,18 +74,25 @@ def _svg_speichern(svg: str, kind: str, breite: int, hoehe: int) -> dict:
             "hinweis": "PNG als Erzeugnis vorlegen; das SVG daneben bleibt aenderbar."}
 
 
-def grafik_infografik(kicker: str, titel: str, kennzahlen: list, fussnote: str = "",
-                      breite: int = 1080, hoehe: int = 1350) -> dict:
+def grafik_infografik(kicker: str, titel: str, kennzahlen: list, fussnote: str = "") -> dict:
+    # 'breite'/'hoehe' sind bewusst NICHT mehr aufrufbar (bis 15.09.2026 als
+    # Parameter offen): das Layout ist NIE fuer beliebige Groessen getestet -
+    # feste Pixel-Schriftgroessen, feste Zeichen-pro-Zeile-Umbruchbudgets. Ein
+    # abweichender Aufruf (2480x3508 A4-bei-300dpi in einer Runde, 794x1123 in
+    # einer anderen) brach das Layout auf zwei verschiedene Arten (riesige
+    # Leerflaeche bzw. Text ueber den rechten Rand hinaus) - beide live
+    # beobachtet, 15.09.2026. infografik() gibt die TATSAECHLICH verwendete
+    # Hoehe zurueck (waechst mit dem Inhalt); der Aufruf hier rasterisiert
+    # IMMER mit dieser echten Groesse, nicht mit einer vom Modell erratenen.
     from services.marke import infografik
-    svg = infografik(kicker, titel, kennzahlen, fussnote, breite, hoehe)
-    return _svg_speichern(svg, "infografik", breite, hoehe)
+    svg, echte_breite, echte_hoehe = infografik(kicker, titel, kennzahlen, fussnote)
+    return _svg_speichern(svg, "infografik", echte_breite, echte_hoehe)
 
 
-def grafik_onepager(titel: str, untertitel: str, abschnitte: list, abschluss: str = "",
-                    breite: int = 1240, hoehe: int = 1754) -> dict:
+def grafik_onepager(titel: str, untertitel: str, abschnitte: list, abschluss: str = "") -> dict:
     from services.marke import onepager
-    svg = onepager(titel, untertitel, abschnitte, abschluss, breite, hoehe)
-    return _svg_speichern(svg, "onepager", breite, hoehe)
+    svg, echte_breite, echte_hoehe = onepager(titel, untertitel, abschnitte, abschluss)
+    return _svg_speichern(svg, "onepager", echte_breite, echte_hoehe)
 
 
 def render_3d_scene(blender_python: str, title: str = "szene", width: int = 1024,
@@ -103,6 +129,21 @@ def register(registry: ToolRegistry) -> None:
         }, "required": ["prompt"]},
     ))
     registry.register(Tool(
+        name="bild_anpassen",
+        description=("Passt ein VORHANDENES Bild an, statt eines neu zu erzeugen. Nutze das fuer die "
+                     "16 vorbereiteten, bereits markenkonformen Karussell-/Story-Hintergruende unter "
+                     "austausch/an-team/vorlagen/nurovelle/karussell/empty_green/ (1.png bis 16.png) - "
+                     "eines davon als Basis zu nehmen sichert Farben/Stil strukturell zu, statt bei "
+                     "generate_image jedes Mal neu zu hoffen, dass der Markenstil getroffen wird."),
+        func=bild_anpassen,
+        param_schema={"type": "object", "properties": {
+            "pfad": {"type": "string", "description": "Pfad zum vorhandenen Bild, z.B. "
+                     "'austausch/an-team/vorlagen/nurovelle/karussell/empty_green/3.png'."},
+            "prompt": {"type": "string", "description": "Was am Bild angepasst werden soll."},
+            "groesse": {"type": "string", "enum": ["1024x1024", "1024x1536", "1536x1024", "auto"]},
+        }, "required": ["pfad", "prompt"]},
+    ))
+    registry.register(Tool(
         name="grafik_infografik",
         description=("Erzeugt eine Infografik als SVG-Datei mit echtem, verlaesslich lesbarem Text - "
                      "Wortmarke 'Nurovelle' und Tagline stehen automatisch unten, Kicker/Titel/bis zu vier "
@@ -120,7 +161,6 @@ def register(registry: ToolRegistry) -> None:
                          "service/1-9, Vorteile/1-5) - erscheint klein neben dieser Kennzahl."},
             }}, "description": "Bis zu vier {wert, label, icon?} Paare, z.B. {'wert':'8 h','label':'Dokumentation pro Woche'}."},
             "fussnote": {"type": "string"},
-            "breite": {"type": "integer"}, "hoehe": {"type": "integer"},
         }, "required": ["kicker", "titel", "kennzahlen"]},
     ))
     registry.register(Tool(
@@ -139,7 +179,6 @@ def register(registry: ToolRegistry) -> None:
                          "service/1-9, Vorteile/1-5) - erscheint klein neben diesem Abschnittskopf."},
             }}, "description": "Bis zu fuenf {kopf, text, icon?} Abschnitte."},
             "abschluss": {"type": "string", "description": "Optionale hervorgehobene Schlusszeile/CTA."},
-            "breite": {"type": "integer"}, "hoehe": {"type": "integer"},
         }, "required": ["titel", "untertitel", "abschnitte"]},
     ))
     registry.register(Tool(

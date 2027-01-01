@@ -153,11 +153,35 @@ def test_validate_lehnt_wirklich_unbekanntes_feld_weiterhin_ab():
         svc._validate("social_posts", {"Titel": "x", "Voellig_Erfundenes_Feld": "y"})
 
 
+def test_update_lehnt_erfundene_page_id_ab_ohne_notion_anzurufen():
+    """Live beobachtet 14./15.09.2026: sequencer rief notion_update mit
+    page_id='3da08a45-ef00-8148-82f8-e86c2???' auf - buchstaeblich
+    Fragezeichen statt der letzten Hex-Stellen. Der Aufruf durchlief trotzdem
+    den kompletten Bestaetigungs-Umlauf und scheiterte erst bei Notion selbst
+    mit einem kryptischen '400 Bad Request'. Wird jetzt vorher abgefangen,
+    mit einer Fehlermeldung, aus der der Mitarbeiter tatsaechlich lernen kann."""
+    svc = _svc()
+    with patch("services.notion_db.requests") as mock_requests:
+        with pytest.raises(ValueError, match="sieht nicht wie eine echte Notion-Seiten-ID aus"):
+            svc.update("social_posts", "3da08a45-ef00-8148-82f8-e86c2???", {"Status": "Geplant"})
+        mock_requests.patch.assert_not_called()
+
+
+@patch("services.notion_db.requests")
+def test_update_akzeptiert_eine_echte_page_id(mock_requests):
+    svc = _svc()
+    mock_requests.patch.return_value = _response({})
+    page_id = "3da08a45-ef00-8148-82f8-e86c21a2b3c4"
+    result = svc.update("social_posts", page_id, {"Status": "Geplant"})
+    assert result == {"aktualisiert": True, "id": page_id, "datenbank": "social_posts"}
+
+
 @patch("services.notion_db.requests")
 def test_archive_sends_archived_flag(mock_requests):
     svc = _svc()
     mock_requests.patch.return_value = _response({})
-    result = svc.archive("social_posts", "page-to-archive")
-    assert result == {"archiviert": True, "id": "page-to-archive", "datenbank": "social_posts"}
+    page_id = "3da08a45ef00814882f8e86c21a2b3c4"
+    result = svc.archive("social_posts", page_id)
+    assert result == {"archiviert": True, "id": page_id, "datenbank": "social_posts"}
     mock_requests.patch.assert_called_once()
     assert mock_requests.patch.call_args[1]["json"] == {"archived": True}

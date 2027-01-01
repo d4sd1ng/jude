@@ -68,3 +68,12 @@ Stand: 16.08.2026. Erledigtes wird gestrichen und wandert ins decision_log.
 - NewsAPI-Schlüssel abgelaufen (401), yfinance-Golddaten unzuverlässig,
   MT5-Login schlägt fehl („Authorization failed"), DWD-Downloads brechen
   sporadisch ab (SSL). Alles nicht launch-kritisch.
+
+## GUI, Modelle und Sprachausgabe
+
+- [x] Vollständiges GUI-Beenden implementieren und prüfen.
+- [x] Dolphin-Standard und Rückkehr nach Aufgaben prüfen.
+- [x] Sprachausgabe per GUI, Text und Stimme abbrechen.
+- [ ] Gezielte Tests und PR vorlegen.
+
+- [ ] Akustischen Abbruchtest mit echtem Mikrofon und Lautsprechern durchführen; Echoverhalten ist noch nicht geprüft.

@@ -48,6 +48,21 @@ def test_edit_sends_explicit_quality_and_transparent_background(mock_requests, t
 
 
 @patch("services.images.requests")
+def test_edit_kann_hintergrund_opaque_erzwingen(mock_requests, tmp_path, monkeypatch):
+    """bild_anpassen() (tools/bilder.py) bearbeitet eine bereits freigegebene
+    Hintergrund-Aufnahme aus karussell/empty_green/ - der bisherige feste Wert
+    "transparent" haette genau diesen Hintergrund geloescht statt ihn
+    wiederzuverwenden. background muss darum durchreichbar sein."""
+    monkeypatch.setattr("services.images.IMAGES_DIR", tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    svc = ImageService()
+    mock_requests.post.return_value = _response(_b64_payload())
+    svc.edit(b"source-bytes", "aendere etwas", background="opaque")
+    sent = mock_requests.post.call_args[1]["data"]
+    assert sent["background"] == "opaque"
+
+
+@patch("services.images.requests")
 def test_generate_erfasst_echte_bildkosten_in_model_usage(mock_requests, tmp_path, monkeypatch):
     """generate()/edit() riefen die OpenAI-API bisher direkt auf, an
     ModelRouter.call_llm() (dem einzigen Ort, der Kosten nach model_usage

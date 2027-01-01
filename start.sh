@@ -11,14 +11,5 @@ if [ -n "$LAN_IP" ]; then
   export JUDE_ALLOWED_HOSTS="${JUDE_ALLOWED_HOSTS:+$JUDE_ALLOWED_HOSTS,}$LAN_IP"
 fi
 
-# Start server in background
-../.venv/bin/python main.py --gui --host 0.0.0.0 --port 8765 &
-SERVER_PID=$!
-
-# Wait for server to be ready
-sleep 2
-
-# Open browser
-xdg-open http://127.0.0.1:8765
-
-wait $SERVER_PID
+# Desktop owns its server and browser process group until the window closes.
+exec ../.venv/bin/python main.py --desktop --host 0.0.0.0 --port "${JUDE_PORT:-8765}" --voice

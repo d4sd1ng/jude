@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 # OpenAI stand einen ganzen Tag auf 429 und kostete in jeder Kette einen
 # vergeblichen Versuch samt Wartezeit.
 _PROVIDER_429: dict[str, dict] = {}
+_PROVIDER_429_LOCK = threading.Lock()
 _SPERRDAUER_S = 900
 
 # Muster für Fehler, die sich NIE von selbst lösen (leeres Guthaben, gesperrter
@@ -65,8 +66,9 @@ def _tagesende_ts() -> float:
 
 
 def _provider_429_gesperrt(provider: str) -> bool:
-    eintrag = _PROVIDER_429.get(provider)
-    return bool(eintrag and eintrag.get("bis", 0) > time.time() and eintrag.get("zaehler", 0) >= 2)
+    with _PROVIDER_429_LOCK:
+        eintrag = _PROVIDER_429.get(provider)
+        return bool(eintrag and eintrag.get("bis", 0) > time.time() and eintrag.get("zaehler", 0) >= 2)
 
 
 def _provider_lock_spiegeln(provider: str, eintrag: dict | None) -> None:
@@ -88,28 +90,29 @@ def _provider_lock_spiegeln(provider: str, eintrag: dict | None) -> None:
 
 
 def _provider_429_merken(provider: str, war_429: bool, sofort: bool = False) -> None:
-    if not war_429:
-        _PROVIDER_429.pop(provider, None)
-        _provider_lock_spiegeln(provider, None)
-        return
-    eintrag = _PROVIDER_429.setdefault(provider, {"zaehler": 0, "bis": 0, "tagessperre": False})
-    eintrag["zaehler"] = 2 if sofort else eintrag["zaehler"] + 1
-    if eintrag["zaehler"] < 2:
-        return
-    # Leeres Guthaben lädt sich nicht von selbst wieder auf: einmal geprüft
-    # reicht für den Tag. Ein 429 (Rate-Limit) ist dagegen oft nach Minuten
-    # vorbei und bleibt bei der kurzen Sperre.
-    bis = _tagesende_ts() if sofort else time.time() + _SPERRDAUER_S
-    if bis <= eintrag["bis"]:
-        return                          # laufende Sperre nie verkürzen
-    eintrag["bis"] = bis
-    if sofort and not eintrag.get("tagessperre"):
-        eintrag["tagessperre"] = True
-        logger.warning(
-            "Provider %s bis Mitternacht gesperrt (kein Guthaben/Quota). "
-            "Nach dem Aufladen: Jude neu starten oder provider_sperre_aufheben(%r).",
-            provider, provider)
-    _provider_lock_spiegeln(provider, eintrag)
+    with _PROVIDER_429_LOCK:
+        if not war_429:
+            _PROVIDER_429.pop(provider, None)
+            _provider_lock_spiegeln(provider, None)
+            return
+        eintrag = _PROVIDER_429.setdefault(provider, {"zaehler": 0, "bis": 0, "tagessperre": False})
+        eintrag["zaehler"] = 2 if sofort else eintrag["zaehler"] + 1
+        if eintrag["zaehler"] < 2:
+            return
+        # Leeres Guthaben lädt sich nicht von selbst wieder auf: einmal geprüft
+        # reicht für den Tag. Ein 429 (Rate-Limit) ist dagegen oft nach Minuten
+        # vorbei und bleibt bei der kurzen Sperre.
+        bis = _tagesende_ts() if sofort else time.time() + _SPERRDAUER_S
+        if bis <= eintrag["bis"]:
+            return                          # laufende Sperre nie verkürzen
+        eintrag["bis"] = bis
+        if sofort and not eintrag.get("tagessperre"):
+            eintrag["tagessperre"] = True
+            logger.warning(
+                "Provider %s bis Mitternacht gesperrt (kein Guthaben/Quota). "
+                "Nach dem Aufladen: Jude neu starten oder provider_sperre_aufheben(%r).",
+                provider, provider)
+        _provider_lock_spiegeln(provider, eintrag)
 
 
 def provider_gesperrt(provider: str) -> bool:
@@ -135,29 +138,31 @@ def _provider_locks_laden() -> None:
                 "SELECT provider, locked_until, reason, counter FROM provider_locks"
             ).fetchall()
         jetzt = time.time()
-        for zeile in zeilen:
-            if not zeile["locked_until"]:
-                continue
-            bis = datetime.fromisoformat(zeile["locked_until"]).timestamp()
-            if bis <= jetzt:
-                continue                        # Sperre ist laengst abgelaufen
-            _PROVIDER_429[zeile["provider"]] = {
-                "zaehler": max(int(zeile["counter"] or 0), 2),
-                "bis": bis,
-                "tagessperre": zeile["reason"] == "kein Guthaben/Quota",
-            }
+        with _PROVIDER_429_LOCK:
+            for zeile in zeilen:
+                if not zeile["locked_until"]:
+                    continue
+                bis = datetime.fromisoformat(zeile["locked_until"]).timestamp()
+                if bis <= jetzt:
+                    continue                        # Sperre ist laengst abgelaufen
+                _PROVIDER_429[zeile["provider"]] = {
+                    "zaehler": max(int(zeile["counter"] or 0), 2),
+                    "bis": bis,
+                    "tagessperre": zeile["reason"] == "kein Guthaben/Quota",
+                }
 
 
 def provider_sperre_aufheben(provider: str | None = None) -> None:
     """Sperre eines Providers (oder aller) manuell aufheben – z. B. nach dem Aufladen."""
-    if provider is None:
-        betroffene = list(_PROVIDER_429)
-        _PROVIDER_429.clear()
-        for name in betroffene:
-            _provider_lock_spiegeln(name, None)
-    else:
-        _PROVIDER_429.pop(provider, None)
-        _provider_lock_spiegeln(provider, None)
+    with _PROVIDER_429_LOCK:
+        if provider is None:
+            betroffene = list(_PROVIDER_429)
+            _PROVIDER_429.clear()
+            for name in betroffene:
+                _provider_lock_spiegeln(name, None)
+        else:
+            _PROVIDER_429.pop(provider, None)
+            _provider_lock_spiegeln(provider, None)
 
 
 def provider_sperren_uebersicht() -> list[dict]:
@@ -166,8 +171,10 @@ def provider_sperren_uebersicht() -> list[dict]:
     nur um nachzusehen, was gerade gesperrt ist. Provider ohne jeden Eintrag
     waren noch nie gesperrt und tauchen hier nicht auf."""
     now = time.time()
+    with _PROVIDER_429_LOCK:
+        items = [(k, copy.deepcopy(v)) for k, v in _PROVIDER_429.items()]
     ergebnis = []
-    for provider, eintrag in sorted(_PROVIDER_429.items()):
+    for provider, eintrag in sorted(items):
         gesperrt = bool(eintrag.get("bis", 0) > now and eintrag.get("zaehler", 0) >= 2)
         ergebnis.append({
             "provider": provider,
@@ -322,10 +329,12 @@ class OllamaAdapter(ProviderAdapter):
                         call["function"]["arguments"] = {}
             outgoing.append(item)
         messages = outgoing
+        from services.chat_progress import active, emit
+        live_progress = active()
         payload: dict[str, Any] = {
             "model": spec.model_name,
             "messages": messages,
-            "stream": False,
+            "stream": live_progress,
             "options": {"num_ctx": spec.context_length, "num_predict": spec.max_tokens},
         }
         if tools:
@@ -337,16 +346,49 @@ class OllamaAdapter(ProviderAdapter):
         last_error: Exception | None = None
         for _ in range(self.retries + 1):
             try:
-                response = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=self.timeout)
+                if live_progress:
+                    response = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=self.timeout, stream=True)
+                else:
+                    response = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=self.timeout)
                 _antwort_pruefen(response)
-                data = response.json()
-                message = data.get("message", {})
+                if live_progress:
+                    content, thinking, calls = [], [], []
+                    data = {}
+                    completed = False
+                    try:
+                        for line in response.iter_lines():
+                            if not line:
+                                continue
+                            data = json.loads(line)
+                            if data.get("error"):
+                                raise ValueError("Ollama-Stream meldet einen Fehler.")
+                            part = data.get("message", {})
+                            if part.get("thinking"):
+                                thinking.append(part["thinking"])
+                                emit("thinking", part["thinking"], spec.name)
+                            if part.get("content"):
+                                content.append(part["content"])
+                            calls.extend(part.get("tool_calls") or [])
+                            if data.get("done"):
+                                completed = True
+                        if not completed:
+                            raise ValueError("Ollama-Stream vorzeitig beendet.")
+                    finally:
+                        response.close()
+                    message = {"role": "assistant", "content": "".join(content)}
+                    if calls:
+                        message["tool_calls"] = calls
+                else:
+                    data = response.json()
+                    message = data.get("message", {})
                 message["usage"] = {
                     "input_tokens": data.get("prompt_eval_count", 0),
                     "output_tokens": data.get("eval_count", 0),
                 }
                 if isinstance(message.get("content"), str):
                     # Qwen3 & Co. liefern Denkblöcke im Klartext; die gehören nicht in die Antwort.
+                    for thought in re.findall(r"<think>(.*?)</think>", message["content"], flags=re.S):
+                        emit("thinking", thought, spec.name)
                     message["content"] = re.sub(r"<think>.*?</think>\s*", "", message["content"], flags=re.S)
                 return message
             except (requests.RequestException, ValueError) as exc:
@@ -659,53 +701,69 @@ class ModelRouter:
         self.paid_models_enabled = os.getenv("JUDE_PAID_MODELS_ENABLED", "true").casefold() in {
             "1", "true", "yes", "ja", "on",
         }
-        self._call_lock = threading.RLock()
+        from services.chat_progress import InteractiveModelLock
+        self._call_lock = InteractiveModelLock()
         self._letztes_lokales: ModelSpec | None = None
+        self._task_lock = threading.RLock()
+        self._active_tasks = 0
+        self._shutdown = threading.Event()
+
+    def begin_task(self) -> None:
+        with self._task_lock:
+            self._active_tasks += 1
+
+    def end_task(self) -> None:
+        with self._task_lock:
+            self._active_tasks -= 1
+            idle = self._active_tasks == 0
+        if idle and not self._shutdown.is_set():
+            try:
+                self.restore_standard_model()
+            except Exception as exc:
+                # Ein Ladefehler darf weder die eigentliche Antwort noch deren
+                # Fehler verdecken. Der Waermewaechter versucht es spaeter erneut.
+                logger.warning("Rueckkehr zum Standardmodell fehlgeschlagen: %s", exc)
+
+    def restore_standard_model(self, *, check_loaded: bool = False) -> None:
+        standard = self.models.get(self.router_cfg.get("standard_model", ""))
+        adapter = self.adapters.get("ollama")
+        if not adapter or not standard or standard.provider != "ollama":
+            return
+        with self._call_lock, self._task_lock:
+            if self._shutdown.is_set() or self._active_tasks:
+                return
+            if check_loaded:
+                response = requests.get(f"{adapter.base_url}/api/ps", timeout=5)
+                response.raise_for_status()
+                if any(m.get("name") == standard.model_name for m in response.json().get("models", [])):
+                    self._letztes_lokales = standard
+                    return
+            elif self._letztes_lokales in (None, standard):
+                return
+            requests.post(f"{adapter.base_url}/api/chat", timeout=30, json={
+                "model": standard.model_name, "messages": [], "stream": False,
+                "keep_alive": standard.keep_alive,
+                "options": {"num_ctx": standard.context_length},
+            }).raise_for_status()
+            self._letztes_lokales = standard
+            logger.info("Standardmodell %s wieder bereit.", standard.model_name)
+
+    def shutdown(self) -> None:
+        self._shutdown.set()
 
     def vorwaermen(self, intervall_s: int = 60) -> None:
-        """Dauerhaft gehaltene Ollama-Modelle im Hintergrund ins VRAM laden.
+        """Dolphin im Leerlauf bereithalten, auch nach Werkzeug-Auftraegen.
 
-        Ohne das ist erst der erste Aufruf nach dem Start warm und zahlt die
-        7,5 s Ladezeit – ausgerechnet dann, wenn Tino gerade etwas fragt.
-        Der Waechter laedt nur nach, wenn Ollama gar nichts geladen hat: zwei
-        8B-Modelle passen nicht zusammen in 8 GB, ein Nachladen gegen ein
-        gerade benutztes Modell wuerde dieses nur rauswerfen. Zurueck kommt
-        das zuletzt benutzte Modell, beim Start das Standardmodell."""
-        adapter = self.adapters.get("ollama")
-        specs = [spec for spec in self.models.values()
-                 if spec.provider == "ollama" and spec.keep_alive == -1]
-        if not adapter or not specs:
-            return
-        standard = self.models.get(self.router_cfg.get("standard_model", ""))
-
-        def _wunschmodell() -> ModelSpec:
-            for kandidat in (self._letztes_lokales, standard):
-                if kandidat in specs:
-                    return kandidat
-            return specs[0]
-
-        def _geladen() -> list[str]:
-            antwort = requests.get(f"{adapter.base_url}/api/ps", timeout=5)
-            antwort.raise_for_status()
-            return [m.get("name", "") for m in antwort.json().get("models", [])]
-
-        def _laden(spec: ModelSpec) -> None:
-            # Leere Nachrichtenliste laedt das Modell, ohne zu generieren.
-            requests.post(f"{adapter.base_url}/api/chat", timeout=300, json={
-                "model": spec.model_name, "messages": [], "stream": False,
-                "keep_alive": spec.keep_alive,
-                "options": {"num_ctx": spec.context_length},
-            }).raise_for_status()
-            logger.info("Modell %s vorgewaermt.", spec.model_name)
-
+        Das zuletzt verwendete Werkzeugmodell ist kein neuer Standard. Waehrend
+        eines Auftrags bleibt es unangetastet; erst im Leerlauf wird Dolphin geladen.
+        """
         def _schleife() -> None:
-            while True:
+            while not self._shutdown.is_set():
                 try:
-                    if not _geladen():
-                        _laden(_wunschmodell())
-                except Exception as exc:                    # nur Komfort, nie kritisch
+                    self.restore_standard_model(check_loaded=True)
+                except Exception as exc:
                     logger.warning("Vorwaermen fehlgeschlagen: %s", exc)
-                time.sleep(intervall_s)
+                self._shutdown.wait(intervall_s)
 
         threading.Thread(target=_schleife, name="modell-vorwaermen", daemon=True).start()
 
@@ -718,11 +776,12 @@ class ModelRouter:
         429 (Rate-Limit, kurze Sperre) heilt schon von selbst nach
         _SPERRDAUER_S und wird hier bewusst nicht extra angestossen."""
         def _schleife() -> None:
-            while True:
-                time.sleep(intervall_s)
+            while not self._shutdown.wait(intervall_s):
                 if not self.paid_models_enabled:
                     continue
                 for provider, eintrag in list(_PROVIDER_429.items()):
+                    if self._shutdown.is_set():
+                        return
                     if not eintrag.get("tagessperre"):
                         continue
                     kandidaten = [m for m in self.models.values() if m.provider == provider]
@@ -742,6 +801,9 @@ class ModelRouter:
     # Handlungsabsicht: Verben, die auf eine auszuführende Aktion (Werkzeug) deuten,
     # nicht auf reines Erklären/Plaudern.
     _ACTIONABLE = re.compile(
+        r"\b(?:diagnose|diagnostiziere|repariere|troubleshoot|repair|fix)\b|"
+        r"\b(?:audio|mikrofon|microphone|sound|bluetooth|server|pi|netzwerk|network|service)\b"
+        r".{0,60}\b(?:kaputt|defekt|ausgefallen|broken|failed|down|funktioniert nicht|geht nicht|not working|no sound)\b|"
         r"\b(führ(e|st)?\s+.*\s*aus|ausführen|starte|stoppe|erstelle|erzeuge|generiere|rendere|"
         r"prüfe|überprüfe|klone|committe|pushe?|pulle?|deploy|sende|schicke|lösche|entferne|"
         r"installiere|aktualisiere|richte\s+.*\bein|kümmere?\s+dich|öffne|lade\b|hol(e)?\b|"
@@ -822,6 +884,10 @@ class ModelRouter:
         code_or_tools = (task_type in ("code", "medien")
                          or (needs_tools and (task_type != "allgemein" or self._is_actionable(prompt))))
 
+        standard = self.models.get(standard_name)
+        if not strict_tools and not code_or_tools and standard in candidates:
+            return standard
+
         def score(model: ModelSpec) -> float:
             is_local = "lokal" in model.tags
             local_preference = 2 if is_local and self.router_cfg.get("prefer_local", True) else 0
@@ -894,14 +960,24 @@ class ModelRouter:
 
     def call_llm(self, spec: ModelSpec, messages: list[dict], tools: list[dict] | None = None,
                  request_id: str | None = None) -> dict:
+        from services.chat_progress import emit
+        emit("queue", "Warte auf Modellzugriff; andere Aufträge können den Aufruf belegen.", spec.name)
         with self._call_lock:
+            emit("model", "Modell wird aufgerufen: " + spec.model_name, spec.name)
             supported_tools = tools if "tools" in spec.tags else None
             if spec.provider == "ollama":
-                # Wer zuletzt dran war, ist am ehesten gleich wieder dran. Der
-                # Waechter holt genau dieses Modell zurueck – sonst laege nach
-                # einem Dolphin-Gespraech plotzlich qwen3 im VRAM.
+                # Erst nach dem gesamten Werkzeug-Loop wird Dolphin geladen;
+                # ein Wechsel nach jedem Tool-Schritt wuerde Modelle staendig verdraengen.
                 self._letztes_lokales = spec
-            response = self.adapters[spec.provider].call(spec, messages, supported_tools)
+            try:
+                response = self.adapters[spec.provider].call(spec, messages, supported_tools)
+            except Exception:
+                emit("status", "Modellaufruf fehlgeschlagen; Ausweichroute wird geprüft.", spec.name)
+                raise
+            reasoning = response.pop("thinking", "") or response.pop("reasoning_content", "")
+            if reasoning:
+                emit("thinking", str(reasoning), spec.name)
+            emit("status", "Modellantwort empfangen.", spec.name)
             usage = response.pop("usage", {}) or {}
             input_tokens, output_tokens = int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
             uncached = int(usage.get("uncached_input_tokens", input_tokens))
@@ -959,7 +1035,9 @@ class ModelRouter:
             # ein fest vorgegebenes Modell ohne 'tools' bekam eine Werkzeugkette
             # und schrieb den Aufruf als Fliesstext hin. Wird die Vorgabe hier
             # unbrauchbar, entscheidet wieder die Heuristik.
-            if tools and "tools" not in selected.tags:
+            requires_tools = strict_tools or (bool(tools) and (
+                task_type != "allgemein" or self._is_actionable(prompt)))
+            if requires_tools and "tools" not in selected.tags:
                 logger.warning("Modell %s kann keine Werkzeuge – Vorgabe verworfen.", force_model)
                 selected = self.select_model(prompt, allow_uncensored=allow_uncensored,
                                              needs_tools=True, strict_tools=strict_tools)

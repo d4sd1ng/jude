@@ -66,3 +66,24 @@ Neueste zuerst. Jede Zeile: Datum · Entscheidung · Begründung/Messwert.
   für Werkzeuge; Provider Groq/OpenRouter/DeepSeek über Schlüssel gated.
 - 2026-08-02: Umzug von ~/Dokumente/Jarvis auf die NTFS-Datenplatte,
   Umbenennung Jarvis → Jude.
+
+## Aktueller Reparaturauftrag
+
+- Nutzer: lokaler Stand ist maßgeblich; Umsetzung über PR.
+- Vor Änderungen GitHub abgeglichen: lokaler Branch hat 10 zusätzliche Commits gegenüber seinem Remote; main ist abweichend, PR 12 ist offen.
+- Lokale Quelländerungen werden in einem separaten Arbeitsbereich erhalten. Private Konfiguration und Laufzeitdaten werden nicht in den Reparatur-PR übernommen.
+- Fehlende architecture_rules.md mit ausdrücklicher Nutzerfreigabe aus vorhandenen Regeln angelegt.
+
+### Umsetzung und Prüfung
+
+- Desktop- und Hintergrundstarter beaufsichtigen einen eigenen Server-Prozess samt Prozessgruppe. Fensterschließen und GUI-Beenden räumen die Kindprozesse auf. Neustart bleibt innerhalb derselben Beaufsichtigung.
+- GUI-Beenden lässt bis zu drei Sekunden für Dienstbereinigung; danach werden verbleibende Worker und Prozesskinder beendet. Ein hängender Auftrag verhindert das Beenden nicht.
+- Installiert und per Ollama /api/tags geprüft: dolphin-mistral:7b-v2; das zuvor konfigurierte dolphin3:8b fehlt lokal. Dolphin ist Standard, manuelle Wahl gilt für einen Auftrag; nach dem letzten laufenden Auftrag wird Dolphin erneut geladen.
+- Sprachabbruch läuft vor den Chat-/Agent-Sperren. Generationstoken verwerfen wartende und verspätete Sprachantworten. Piper-Synthese ist abbrechbar; ein separater Monitor nimmt während der Ausgabe kurze Stop-Kommandos auf.
+- Vollständige isolierte Tests: 249 bestanden. Python-Kompilierung, JavaScript- und Shell-Syntax sowie git diff --check bestanden.
+- Echter isolierter FastAPI/Uvicorn-Lauf: Text-Stopp, ausgelieferte GUI-Steuerelemente, Shutdown-Antwort, Prozessende, Ende des Test-Kindprozesses und freier Port geprüft. Externe Hintergrundaufträge und Modelle waren dabei deaktiviert.
+- Testressourcen: vorhandene Piper-Modelle und zwei Markenbilder lokal eingebunden; keine dieser Ressourcen und keine Laufzeitdaten werden neu committed.
+- Offen: akustischer Hardwaretest. Die Sprachtests verwenden kontrollierte Audio-/STT-Eingaben, nicht die Raumakustik. Es wurde keine zusätzliche Echo-Unterdrückung implementiert.
+- Bereitstellung ausschließlich per PR; Original-Arbeitsverzeichnis und installierte Starter bleiben unverändert. Kein Merge und keine Aktivierung vorgenommen.
+
+- Zusätzliche Linux-Prüfung mit eigenem Brave-Headless-Profil: nach Prozessgruppenbereinigung keine zugehörigen Browserprozesse oder Crashpad-Prozesse mehr vorhanden.

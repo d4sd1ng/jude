@@ -75,6 +75,21 @@ SOLLZUSTAND = {
             "Plattform": ["Facebook", "TikTok"],
         },
     },
+    "content_stuecke": {
+        "env": "NOTION_DB_CONTENT_PIECES",
+        "zweck": "Long-Form-Content (bestehende DB fuer Blog/Whitepaper/Onepager/...)",
+        "felder": {},
+        "optionen": {
+            # 'Onepager' fehlte als Option auf 'Typ', seit content die Rolle
+            # ueberhaupt erst produziert - jeder Versuch, einen Onepager in
+            # Notion zu loggen, scheiterte seit mind. 11.09.2026 (3x in Folge
+            # in den Logs bestaetigt) mit "['Onepager'] ist keine vorhandene
+            # Option", unbemerkt, weil notion_write den Fehler nur als
+            # fehlgeschlagene Bestaetigung protokolliert, nicht als Ausfall
+            # meldet, den jemand liest.
+            "Typ": ["Onepager"],
+        },
+    },
 }
 
 #: Rückbau: Felder und Auswahloptionen, die versehentlich angelegt wurden.

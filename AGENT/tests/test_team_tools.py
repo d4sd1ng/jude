@@ -82,6 +82,45 @@ def test_ohne_offenen_auftrag_bleibt_die_vorlage_trotzdem_moeglich(tmp_path):
     assert ergebnis.get("id")
 
 
+def test_von_write_copy_gelieferter_text_traegt_verfasst_von_beim_einreichen(tmp_path, monkeypatch):
+    """write_copy (Heinz/redakteur) liefert nur den fertigen Text zurueck -
+    submit_for_review trug danach IMMER den Auftraggeber als 'agent' ein, nie
+    Heinz selbst, egal wie oft er der tatsaechliche Autor war. Eine
+    Rueckweisung/ein Lob am Text erreichte ihn so strukturell nie. Die
+    Textabgleich-Bruecke in ToolFactory (13.09.2026) soll das aufloesen -
+    beide Werkzeuge muessen dafuer von DERSELBEN ToolFactory-Instanz kommen."""
+    heinz_text = ("Ein von Heinz geschriebener Text. " * 6).strip()  # > 150 Zeichen (MINDESTLAENGE['post'])
+    svc = _service(tmp_path)
+    spec = svc.get("tester")
+    monkeypatch.setattr(svc, "run", lambda *a, **k: {"answer": heinz_text, "status": "abgeschlossen"})
+
+    fabrik = ToolFactory(svc)
+    text = fabrik.text_tool(spec).func(
+        auftrag="Kurzer Post", lead="Firma X", branche="Pflege", taetigkeit="ambulante Pflege")
+    assert text == heinz_text
+
+    ergebnis = fabrik.review_tool(spec).func(art="post", titel="Testpost", inhalt=text)
+
+    from services.review import ReviewQueue
+    zeile = ReviewQueue().zeigen(ergebnis["id"])
+    assert zeile["verfasst_von"] == svc.REDAKTEUR
+    assert zeile["agent"] == spec["name"]  # wer eingereicht hat, bleibt unveraendert
+
+
+def test_selbst_geschriebener_text_bekommt_kein_verfasst_von(tmp_path):
+    """Ohne write_copy im Spiel ist der Einreichende auch der Autor -
+    verfasst_von muss dann leer bleiben, nicht faelschlich auf irgendeinen
+    frueher gecachten Redakteur-Text anschlagen."""
+    svc = _service(tmp_path)
+    spec = svc.get("tester")
+
+    tool = ToolFactory(svc).review_tool(spec)
+    ergebnis = tool.func(art="dokument", titel="Selbst geschrieben", inhalt="x" * 320)
+
+    from services.review import ReviewQueue
+    assert ReviewQueue().zeigen(ergebnis["id"])["verfasst_von"] == ""
+
+
 def test_hinweisen_loest_vornamen_auf_agentenschluessel_auf(tmp_path):
     """Rollentexte nennen Kollegen ueberall beim Vornamen ('Heike/designer'),
     Modelle sprechen sie darum auch bei inform_colleague-Aufrufen so an,

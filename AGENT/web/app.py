@@ -120,7 +120,9 @@ async def lifespan(_: FastAPI):
     if os.getenv("JUDE_VOICE", "").strip().lower() in {"1", "true", "an", "on"}:
         voice.start()
     yield
-    await asyncio.to_thread(voice.stop)
+    scheduler.stop()
+    agent.router.shutdown()
+    await asyncio.to_thread(voice.shutdown)
     for job in (task, task_loop):
         if job:
             job.cancel()

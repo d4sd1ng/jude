@@ -47,3 +47,9 @@ Wie an Jude gearbeitet wird — gilt für Menschen und KI-Agenten gleichermaßen
   `project_files/decision_log.md`.
 - Offenes landet in `project_files/todo.md` — oder als Auftrag im
   Auftragsbuch, wenn das Team es erledigen soll.
+
+## Aktueller Auftrag des Nutzers
+
+Lokaler Quellstand hat Vorrang. Die drei Korrekturen (vollständiges GUI-Beenden, Dolphin-Standard und Modellrückkehr, Sprachabbruch per Text und Stimme) werden isoliert getestet und als PR vorgelegt. Pflichtdokumente dürfen dafür angelegt und aktualisiert werden.
+
+Für eine spätere alternative offene Modellwahl ist Deutsch laut Nutzer kein zwingendes Kriterium. Im aktuellen Reparaturauftrag bleibt dolphin-mistral:7b-v2 gesetzt.

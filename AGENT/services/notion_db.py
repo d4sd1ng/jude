@@ -11,6 +11,7 @@ einen Eintrag in ``DATABASES``.
 from __future__ import annotations
 
 import os
+import re
 import threading
 from typing import Any
 
@@ -18,6 +19,26 @@ import requests
 
 API = "https://api.notion.com/v1"
 VERSION = "2022-06-28"
+
+#: Eine echte Notion-Seiten-ID ist ein UUID (32 Hex-Zeichen, mit oder ohne
+#: Bindestriche). update()/archive() interpolierten page_id bis 15.09.2026
+#: ungeprueft direkt in die URL - live beobachtet: ein Mitarbeiter (sequencer)
+#: rief notion_update mit page_id="3da08a45-ef00-8148-82f8-e86c2???" auf,
+#: buchstaeblich mit Fragezeichen statt der letzten Hex-Stellen. Der Aufruf
+#: durchlief trotzdem den kompletten Bestaetigungs-Umlauf (Tino musste erst
+#: zustimmen) und scheiterte danach ohnehin mit "400 Bad Request" bei
+#: Notion - eine Wegwerf-Bestaetigung, keine echte Entscheidung. Wird jetzt
+#: VOR der Bestaetigung geprueft, nicht erst beim Ausfuehren.
+_PAGE_ID_MUSTER = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
+
+
+def _page_id_pruefen(page_id: str) -> None:
+    ohne_bindestriche = str(page_id).strip().replace("-", "")
+    if not _PAGE_ID_MUSTER.match(ohne_bindestriche):
+        raise ValueError(
+            f"page_id {page_id!r} sieht nicht wie eine echte Notion-Seiten-ID aus (32 "
+            f"Hex-Zeichen erwartet). Die echte ID kommt aus notion_query/notion_create, "
+            f"nicht aus dem Gedaechtnis oder als Platzhalter erfunden.")
 
 # In-Prozess-Sperre gegen den Race in create() (siehe dort) - MODULEBENE, nicht
 # an self haengen: ActionService haelt seine eigene NotionDatabaseService-Instanz
@@ -307,6 +328,7 @@ class NotionDatabaseService:
                 sperre.release()
 
     def update(self, name: str, page_id: str, fields: dict) -> dict:
+        _page_id_pruefen(page_id)
         schema = self._validate(name, fields)
         properties = {key: self._to_property(schema[key], value) for key, value in fields.items()}
         response = requests.patch(f"{API}/pages/{page_id}", headers=self._headers(),
@@ -319,6 +341,7 @@ class NotionDatabaseService:
         Zusammenfuehren (siehe create() oben) uebrig bleiben. Notion loescht
         dabei nichts endgueltig; archivierte Seiten liegen im Papierkorb und
         sind von dort wiederherstellbar."""
+        _page_id_pruefen(page_id)
         response = requests.patch(f"{API}/pages/{page_id}", headers=self._headers(),
                                   json={"archived": True}, timeout=25)
         response.raise_for_status()

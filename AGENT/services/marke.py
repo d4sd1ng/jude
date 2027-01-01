@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+from functools import lru_cache
 from html import escape
 
 #: Farbwerte der Marke.
@@ -46,6 +47,11 @@ SCHRIFT_TITEL = "'Exo 2', 'Trebuchet MS', sans-serif"
 SCHRIFT_TEXT = "Inter, 'DejaVu Sans', sans-serif"
 
 CLAIM = "Building intelligent systems"
+
+# Eigene Konstante (13.09.2026, vorher nur als Prosa in BRAND_BRIEF unten
+# vergraben) - team_gate.py braucht den exakten Wortlaut fuer einen echten
+# Abgleich, keinen aus dem Fliesstext neu herausgelesenen.
+HAUPT_CTA = "Kostenlose KI-Potenzialanalyse"
 
 # An JEDEN generate_image-Aufruf angehaengt, nicht nur dem Mitarbeiter als
 # Anweisung mitgegeben: ein Prompt ohne diese Zeilen erzeugte zuverlaessig
@@ -102,7 +108,7 @@ Logo: austausch/an-team/vorlagen/nurovelle/nurovelle_logo_gold.png.
 Wortmarke: austausch/an-team/vorlagen/nurovelle/Nurovelle_schrift_gold.png.
 Freigegebene Referenzen: launchpost.png, Potentialanalyse_post.png, karussell_5_wege.zip und Karrussell_7_Prozesse,.zip in diesem Ordner. ZIP-Dateien vor Verwendung vollständig prüfen und nicht als einzelne ungeprüfte Bilder interpretieren.
 Weitere Logos, Icons und Karten: ausschließlich freigegebene Dateien aus diesem Vorlagenordner und data/marke/assets/ verwenden. Keine Ersatzlogos, generischen KI-Symbole oder erfundenen Icons.
-CTA: Haupt-CTA ist ausschließlich "Kostenlose KI-Potenzialanalyse" mit Link nurovelle.de/analyse.html – wortgleich verwenden, nicht umformulieren. Sekundär-CTAs (z. B. KI-Quick-Start) nur wortgleich aus austausch/an-team/09_monetarisierung.md übernehmen, sonst weglassen. Keine neuen Angebote, Rabatte, Buttons oder CTA-Texte erfinden.
+CTA: Haupt-CTA ist ausschließlich "{HAUPT_CTA}" mit Link nurovelle.de/analyse.html – wortgleich verwenden, nicht umformulieren. Sekundär-CTAs (z. B. KI-Quick-Start) nur wortgleich aus austausch/an-team/09_monetarisierung.md übernehmen, sonst weglassen. Keine neuen Angebote, Rabatte, Buttons oder CTA-Texte erfinden.
 CTA-Umsetzung ist NICHT frei gestaltbar: die Pfeil-Wechsel/Gold-Fill-Interaktion aus austausch/an-team/vorlagen/nurovelle/cta-vorlage.html ist wortgleich das komplette Markup und CSS, das jeder Nurovelle-CTA verwendet. Bei einem HTML/CSS-Erzeugnis mit CTA IMMER zuerst diese Datei mit read_project_file lesen und Markup+CSS 1:1 übernehmen (nur href/Text anpassen) – ein aus der Beschreibung nachgebauter CTA sieht zuverlässig anders aus als das Original.
 Dokumente und Grafiken: Wortmarke Nurovelle, die Tagline und die freigegebene CTA sichtbar nach freigegebener Vorlage einsetzen; Farben, Verläufe, Karten, Icons und CTA vor der Abgabe prüfen.
 PREMIUM-MASSSTAB, bisher regelmäßig verfehlt: reiner Fließtext ohne Bilder, Icons, Karten oder Formen ist NICHT premium und wird nicht abgenommen. Jedes Dokument/jede Grafik/Landingpage braucht sichtbare visuelle Elemente – Bilder aus dem Vorlagenordner, Icons, Karten mit Rahmen, das Cube-/Glas-Bildstil aus §17 des Styleguides. Ein Text mit Überschrift und Absätzen, aber ohne echte Grafik-/Bildkomponente, gilt als unfertig, unabhängig davon, wie gut der Text selbst ist.
@@ -127,19 +133,79 @@ _DEFS = f"""
 """
 
 
+@lru_cache(maxsize=None)
+def _marken_asset_daturi(dateiname: str) -> str | None:
+    """Eine Datei aus dem echten Marken-Vorlagenordner (austausch/an-team/
+    vorlagen/nurovelle/branding/) als data:-URI - dieselbe Notwendigkeit wie
+    bei _icon_daturi() weiter unten: Chromium rasterisiert das SVG isoliert
+    (services/rasterizer.py), ein relativer Dateipfad waere dort nicht
+    aufloesbar. Gecacht, weil onepager()/infografik() dieselben zwei Dateien
+    (Logo, Wortmarke) bei jedem Aufruf neu laden wuerden.
+
+    Fehlt die Datei: None, still - ein fehlendes Markenbild soll die Grafik
+    nicht zum Absturz bringen, nur auf den bisherigen Text-Ersatz zurueckfallen
+    (wie bei _icon_daturi()).
+    """
+    from core.paths import JUDE_DIR
+    ziel = JUDE_DIR / "austausch" / "an-team" / "vorlagen" / "nurovelle" / "branding" / dateiname
+    if not ziel.is_file():
+        return None
+    typ = mimetypes.guess_type(ziel.name)[0] or "image/png"
+    daten = base64.b64encode(ziel.read_bytes()).decode("ascii")
+    return f"data:{typ};base64,{daten}"
+
+
 def _kopf(breite: int, hoehe: int) -> str:
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{breite}" height="{hoehe}" '
-            f'viewBox="0 0 {breite} {hoehe}" font-family="{SCHRIFT_TEXT}">{_DEFS}'
-            f'<rect width="{breite}" height="{hoehe}" fill="url(#grund)"/>'
-            f'<rect x="0" y="0" width="{breite}" height="3" fill="url(#gold)"/>')
+    """Hintergrund, Goldlinie, Logo+Wortmarke UND (15.09.2026 korrigiert) die
+    Tagline oben - vorher stand die Tagline faelschlich im Fuss, uppercase,
+    als haette sie dort ihren Platz. Der echte Referenz-Rahmen
+    (austausch/.../branding/overlay_template.png, direkt gegengeprueft
+    15.09.2026) zeigt sie eindeutig im KOPF, direkt unter der Wortmarke, in
+    normaler Gross-/Kleinschreibung ("Building intelligent systems", nicht
+    GROSSBUCHSTABEN) - der Fuss traegt dort stattdessen nur die
+    Copyright-Zeile (siehe _fuss() unten). Ein kleines zweites Logo oben
+    rechts gehoert laut derselben Referenz ebenfalls zum Kopf."""
+    teile = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{breite}" height="{hoehe}" '
+             f'viewBox="0 0 {breite} {hoehe}" font-family="{SCHRIFT_TEXT}">{_DEFS}'
+             f'<rect width="{breite}" height="{hoehe}" fill="url(#grund)"/>'
+             f'<rect x="0" y="0" width="{breite}" height="3" fill="url(#gold)"/>']
+    logo = _marken_asset_daturi("nurovelle_logo_gold.png")
+    wortmarke = _marken_asset_daturi("Nurovelle_schrift_gold.png")
+    if logo:
+        teile.append(f'<image href="{logo}" x="56" y="24" width="40" height="40"/>')
+        # Zweites, kleines Logo oben rechts - wie im Referenz-Rahmen.
+        teile.append(f'<image href="{logo}" x="{breite-76}" y="20" width="28" height="28"/>')
+    if wortmarke:
+        # Seitenverhaeltnis der echten Datei (1098x250 ≈ 4,39:1) - eine feste
+        # Breite/Hoehe ohne dieses Verhaeltnis verzerrt den Schriftzug.
+        teile.append(f'<image href="{wortmarke}" x="104" y="30" width="132" height="30.1"/>')
+    teile.append(f'<text x="104" y="76" fill="{HELL_GEDECKT}" font-size="12" '
+                 f'letter-spacing="1.5">{escape(CLAIM)}</text>')
+    return "".join(teile)
 
 
 def _fuss(breite: int, hoehe: int) -> str:
-    """Wortmarke unten links, Claim daneben – auf jedem Erzeugnis gleich."""
-    return (f'<text x="56" y="{hoehe-42}" fill="{HELL}" font-family="{SCHRIFT_TITEL}" '
-            f'font-size="26" font-weight="700" letter-spacing="1.5">Nurovelle</text>'
-            f'<text x="56" y="{hoehe-22}" fill="{HELL_GEDECKT}" font-size="13" '
-            f'letter-spacing="2.2">{CLAIM.upper()}</text></svg>')
+    """Copyright-Zeile und ein kleines zweites Logo unten rechts - auf jedem
+    Erzeugnis gleich.
+
+    Bis 15.09.2026 wiederholte diese Funktion die Wortmarke (bereits im Kopf)
+    zusammen mit der Tagline in GROSSBUCHSTABEN - keins von beidem hat im
+    echten Referenz-Rahmen (overlay_template.png) einen Fuss-Platz: dort
+    steht die Wortmarke nur einmal oben, die Tagline direkt darunter in
+    normaler Schreibweise, und der Fuss traegt ausschliesslich die
+    Copyright-Zeile plus ein kleines zweites Logo - live als Doppelung und
+    falsche Schreibweise zurueckgewiesen (Tino, 15.09.2026: "mixing im header
+    wordmark and logo no tagline on footer only wordmark with incorrect
+    tagline no logo")."""
+    from datetime import datetime, timezone
+    logo = _marken_asset_daturi("nurovelle_logo_gold.png")
+    jahr = datetime.now(timezone.utc).year
+    teile = [f'<text x="{breite/2}" y="{hoehe-30}" fill="{HELL_GEDECKT}" font-size="12" '
+             f'text-anchor="middle">© {jahr} Nurovelle. Alle Rechte vorbehalten.</text>']
+    if logo:
+        teile.append(f'<image href="{logo}" x="{breite-76}" y="{hoehe-56}" width="28" height="28"/>')
+    teile.append('</svg>')
+    return "".join(teile)
 
 
 def _umbruch(text: str, zeichen: int) -> list[str]:
@@ -180,8 +246,12 @@ def _icon_daturi(pfad: str) -> str | None:
 
 
 def infografik(kicker: str, titel: str, kennzahlen: list[dict],
-               fussnote: str = "", breite: int = 1080, hoehe: int = 1350) -> str:
+               fussnote: str = "", breite: int = 1080, hoehe: int = 1350) -> tuple[str, int, int]:
     """Eine Infografik mit bis zu vier Kennzahlen.
+
+    Gibt ``(svg, breite, hoehe)`` zurueck - ``hoehe`` kann von der uebergebenen
+    abweichen (waechst mit dem Inhalt), der Aufrufer muss zum Rastern die
+    HIER zurueckgegebenen Werte nutzen, nicht die urspruenglich uebergebenen.
 
     ``kennzahlen``: ``[{"wert": "8 h", "label": "Dokumentation pro Woche",
     "icon": "assets/icons/icons_vorteile/icon3.png"}, …]`` – ``icon`` ist
@@ -230,34 +300,66 @@ def infografik(kicker: str, titel: str, kennzahlen: list[dict],
             teile.append(f'<text x="56" y="{hoehe-120+i*24}" fill="{HELL_GEDECKT}" '
                          f'font-size="18">{escape(zeile)}</text>')
     teile.append(_fuss(breite, hoehe))
-    return "".join(teile)
+    # Gibt die TATSAECHLICH verwendete (gewachsene) Hoehe mit zurueck - der
+    # Aufrufer (tools/bilder.py) rasterisierte bis 15.09.2026 immer mit der
+    # ROH uebergebenen 'hoehe', nicht mit dieser intern gewachsenen. Bei
+    # jedem Inhalt, der mehr Platz brauchte als angegeben, zeigte das
+    # fertige PNG darum abgeschnittenen statt vollstaendigen Inhalt.
+    return "".join(teile), breite, hoehe
 
 
 def onepager(titel: str, untertitel: str, abschnitte: list[dict],
-             abschluss: str = "", breite: int = 1240, hoehe: int = 1754) -> str:
+             abschluss: str = "", breite: int = 1240, hoehe: int = 1754) -> tuple[str, int, int]:
     """Ein Onepager in A4-Verhältnis.
+
+    Gibt ``(svg, breite, hoehe)`` zurueck - ``hoehe`` kann von der
+    uebergebenen abweichen (waechst mit dem Inhalt, wird aber auch nach oben
+    gedeckelt, siehe unten), der Aufrufer muss zum Rastern die HIER
+    zurueckgegebenen Werte nutzen, nicht die urspruenglich uebergebenen.
 
     ``abschnitte``: ``[{"kopf":…, "text":…, "icon": "assets/icons/icons_service/icon2.png"}]``
     – ``icon`` ist optional, ein Pfad relativ zum Homepage-Repo (siehe
-    assets.md Abschnitt 4). Mit Icon wirkt jeder Abschnitt als eigene
-    Aufzaehlungs-Karte statt als reiner Fliesstextblock.
+    assets.md Abschnitt 4).
+
+    Jeder Abschnitt ist (15.09.2026) eine ECHTE Karte - gefuellte,
+    umrandete Flaeche, abwechselnd Gruen-Karte (Smaragd-Fuellung, Gold-
+    Verlaufsrahmen) und Gold-Karte (Gold-Fuellung, Smaragd-Rahmen), exakt der
+    feste Kontrast aus BRAND_BRIEF ("eine Gold-Karte bekommt IMMER einen
+    Smaragd-Rahmen, eine Gruen-Karte bekommt IMMER einen Gold-Verlaufsrahmen").
+    Bis dahin gab es hier nur nackten Text mit optionalem Icon, keine
+    Flaeche, kein Rahmen - genau das PREMIUM-MASSSTAB-Verbot aus demselben
+    Brief ("reiner Fliesstext ohne Bilder, Icons, Karten oder Formen ist
+    NICHT premium und wird nicht abgenommen"), live bestaetigt durch
+    designers eigene Vorlage (Tino, 15.09.2026: "why is designer giving a
+    fucking text layout").
     """
-    titel_zeilen = _umbruch(titel, 30)[:2]
+    titel_zeilen = _umbruch(titel, 30)[:4]
     untertitel_zeilen = _umbruch(untertitel, 62)[:3]
     eintraege = abschnitte[:5]
+    # Jede Karte braucht Innenabstand (24px oben/unten) zusaetzlich zur
+    # reinen Textzeilenhoehe - vorher war die Hoehen-Vorausberechnung nur auf
+    # nackten Text ausgelegt.
+    KARTEN_PAD = 24
+    def _kartenhoehe(abschnitt: dict) -> int:
+        return KARTEN_PAD + 40 + len(_umbruch(abschnitt.get("text", ""), 68)[:5]) * 30 + KARTEN_PAD
     # Dieselbe Ursache wie in infografik() oben: die Abschluss-Box haengt an
     # einer festen Position relativ zu 'hoehe', der Inhalt waechst von oben -
     # bei zu klein gewaehlter 'hoehe' lief der letzte Abschnitt in die Box
     # bzw. die Fusszeile hinein. Canvas waechst deshalb mit dem tatsaechlichen
     # Inhalt mit, statt eine zu kleine Vorgabe unveraendert zu uebernehmen.
-    y_ende = 200 + len(titel_zeilen) * 68 + len(untertitel_zeilen) * 34 + 60 + 56
+    #
+    # Nach oben aber bewusst GEDECKELT, nicht nur nach unten offen: eine zu
+    # GROSS gewaehlte 'hoehe' (Aufrufer nannte 3508px A4-bei-300dpi, obwohl
+    # der Inhalt nur ~900px brauchte, 14.09.2026) liess bislang eine riesige
+    # leere Flaeche zwischen Inhalt und Fuss stehen. min() begrenzt das
+    # Wachstum auf hoechstens 20% mehr als tatsaechlich noetig.
+    y_ende = 210 + len(titel_zeilen) * 68 + len(untertitel_zeilen) * 34 + 60 + 40
     for abschnitt in eintraege:
-        y_ende += 40 + len(_umbruch(abschnitt.get("text", ""), 74)[:5]) * 30 + 34
-    hoehe = max(int(hoehe), y_ende + (230 if abschluss else 170))
+        y_ende += _kartenhoehe(abschnitt) + 20
+    mindesthoehe = y_ende + (230 if abschluss else 170)
+    hoehe = min(max(int(hoehe), mindesthoehe), round(mindesthoehe * 1.2))
     teile = [_kopf(breite, hoehe)]
-    teile.append(f'<text x="72" y="128" fill="url(#goldwort)" font-size="19" '
-                 f'font-weight="600" letter-spacing="3.4">NUROVELLE</text>')
-    y = 200
+    y = 210
     for zeile in titel_zeilen:
         teile.append(f'<text x="72" y="{y}" fill="{HELL}" font-family="{SCHRIFT_TITEL}" '
                      f'font-size="56" font-weight="700">{escape(zeile)}</text>')
@@ -268,21 +370,30 @@ def onepager(titel: str, untertitel: str, abschnitte: list[dict],
         y += 34
     y += 60
     teile.append(f'<rect x="72" y="{y}" width="{breite-144}" height="2" fill="url(#gold)"/>')
-    y += 56
-    for abschnitt in eintraege:
+    y += 40
+    for i, abschnitt in enumerate(eintraege):
+        karten_h = _kartenhoehe(abschnitt)
+        gold_karte = i % 2 == 1
+        fuellung = f'{GOLD_MITTE}' if gold_karte else GRUEN_SMARAGD
+        fuellung_deckkraft = '0.16' if gold_karte else '1'
+        rahmen = GRUEN_SMARAGD if gold_karte else 'url(#gold)'
+        teile.append(f'<rect x="72" y="{y}" width="{breite-144}" height="{karten_h}" '
+                     f'fill="{fuellung}" fill-opacity="{fuellung_deckkraft}" '
+                     f'stroke="{rahmen}" stroke-width="1.5" rx="8"/>')
+        text_y = y + KARTEN_PAD + 28
         icon_uri = _icon_daturi(abschnitt.get("icon", ""))
-        kopf_x = 72
+        kopf_x = 96
         if icon_uri:
-            teile.append(f'<image href="{icon_uri}" x="72" y="{y-32}" width="40" height="40"/>')
-            kopf_x = 124
-        teile.append(f'<text x="{kopf_x}" y="{y}" fill="url(#goldwort)" font-family="{SCHRIFT_TITEL}" '
+            teile.append(f'<image href="{icon_uri}" x="96" y="{text_y-32}" width="40" height="40"/>')
+            kopf_x = 148
+        teile.append(f'<text x="{kopf_x}" y="{text_y}" fill="url(#goldwort)" font-family="{SCHRIFT_TITEL}" '
                      f'font-size="30" font-weight="700">{escape(abschnitt.get("kopf",""))}</text>')
-        y += 40
-        for zeile in _umbruch(abschnitt.get("text", ""), 74)[:5]:
-            teile.append(f'<text x="72" y="{y}" fill="{HELL}" font-size="21">'
+        text_y += 40
+        for zeile in _umbruch(abschnitt.get("text", ""), 68)[:5]:
+            teile.append(f'<text x="96" y="{text_y}" fill="{HELL}" font-size="21">'
                          f'{escape(zeile)}</text>')
-            y += 30
-        y += 34
+            text_y += 30
+        y += karten_h + 20
     if abschluss:
         teile.append(f'<rect x="72" y="{hoehe-210}" width="{breite-144}" height="86" '
                      f'fill="{GRUEN_SMARAGD}" stroke="{GOLD_KANTE}" rx="6"/>')
@@ -290,4 +401,4 @@ def onepager(titel: str, untertitel: str, abschnitte: list[dict],
             teile.append(f'<text x="98" y="{hoehe-176+i*26}" fill="{HELL}" font-size="21">'
                          f'{escape(zeile)}</text>')
     teile.append(_fuss(breite, hoehe))
-    return "".join(teile)
+    return "".join(teile), breite, hoehe

@@ -154,8 +154,8 @@ def main() -> int:
             run_desktop(args.host, args.port)
             return 0
         if args.gui:
-            import uvicorn
-            uvicorn.run("web.app:app", host=args.host, port=args.port, reload=False)
+            from web.desktop import run_gui
+            run_gui(args.host, args.port)
             return 0
         agent, creator = build_application()
         if args.once:

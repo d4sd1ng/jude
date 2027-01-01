@@ -20,6 +20,23 @@ from __future__ import annotations
 class ToolFactory:
     def __init__(self, svc):
         self.svc = svc
+        # Bruecke zwischen write_copy() und submit_for_review(): beide sind
+        # separate Werkzeugaufrufe, oft von verschiedenen Runs desselben
+        # Auftraggebers, ohne dass irgendwo "das war Heinz' Text" explizit
+        # steht - eine Rueckweisung erreichte deshalb strukturell nie den
+        # tatsaechlichen Autor, egal wie oft er der Grund war. Deckelt sich
+        # selbst (siehe _redakteur_text_merken), damit sie ueber einen langen
+        # Betrieb nicht unbegrenzt waechst.
+        self._redakteur_texte: dict[str, str] = {}
+
+    @staticmethod
+    def _textschluessel(text: str) -> str:
+        return str(text).strip().casefold()[:300]
+
+    def _redakteur_text_merken(self, text: str, wer: str) -> None:
+        if len(self._redakteur_texte) > 200:
+            self._redakteur_texte.clear()
+        self._redakteur_texte[self._textschluessel(text)] = wer
 
     def hinweis_tool(self, spec: dict):
         """Einen Kollegen direkt auf etwas hinweisen.
@@ -143,6 +160,7 @@ class ToolFactory:
             if not text:
                 return ("Heinz hat keinen Text geliefert (Status: "
                         f"{ergebnis.get('status')}). Versuche es mit einem genaueren Auftrag.")
+            self._redakteur_text_merken(text, svc.REDAKTEUR)
             if fehlt:
                 hinweis = ("Dein Auftrag enthielt "
                            + ", ".join(fehlt) + " nicht. Der Text ist dadurch allgemeiner "
@@ -202,8 +220,18 @@ class ToolFactory:
             "sequence": "sequenz", "kampagne": "sequenz",
         }
 
-        def _einreichen(art, titel, inhalt="", quelle="", ueberarbeitet="", auftrag_id=""):
+        def _einreichen(art, titel, inhalt="", quelle="", ueberarbeitet="", auftrag_id="", post_typ="",
+                        hook="", cta="", folien=None):
             schluessel = str(art).strip().casefold()
+            # Karussell/Reel/Story sind ueber ART_SYNONYME schon lange
+            # Unterarten von 'post', nicht eigene 'art'-Werte - genau das liess
+            # die Information bisher verschwinden: normalisiert auf 'post'
+            # gab es keine Spur mehr davon, WELCHE Unterart es war (das
+            # Bild-Pflicht-Gate konnte ein Karussell dann nicht von einem
+            # simplen Textpost unterscheiden). Fehlt post_typ, wird es aus
+            # genau diesen drei Synonymen abgeleitet.
+            if not str(post_typ).strip() and schluessel in ("karussell", "reel", "story"):
+                post_typ = schluessel.capitalize()
             if schluessel not in ARTEN:
                 art = ART_SYNONYME.get(schluessel, art)
             # Pfade in quelle muessen wirklich existieren: engineer und designer
@@ -289,10 +317,20 @@ class ToolFactory:
                 if gleiche:
                     ziel = gleiche["id"]
             svc._laenge_pruefen(art, inhalt, neu=not ziel)
+            # Steht dieser genaue Text in der write_copy-Bruecke (siehe
+            # ToolFactory.__init__), kommt er von Heinz, nicht vom
+            # Auftraggeber - eine Rueckweisung/ein Lob soll dann ihn
+            # erreichen, nicht nur den, der eingereicht hat.
+            verfasst_von = self._redakteur_texte.get(self._textschluessel(inhalt), "")
+            if verfasst_von == spec["name"]:
+                verfasst_von = ""
             if ziel:
-                ergebnis = queue.erledigt(ziel, inhalt or None, titel or None, quelle or None)
+                ergebnis = queue.erledigt(ziel, inhalt or None, titel or None, quelle or None,
+                                          hook or None, cta or None, folien or None)
             else:
-                ergebnis = queue.vorlegen(spec["name"], art, titel, inhalt, quelle, spec.get("person"))
+                ergebnis = queue.vorlegen(spec["name"], art, titel, inhalt, quelle, spec.get("person"),
+                                          post_typ=str(post_typ).strip(), verfasst_von=verfasst_von,
+                                          hook=hook, cta=cta, folien=folien)
             if auftrag_ziel:
                 try:
                     Auftragsbuch().verknuepfen(auftrag_ziel,
@@ -316,6 +354,20 @@ class ToolFactory:
                                   "Klammern aus 'ZUERST ERLEDIGEN'. Dann wird die vorhandene "
                                   "Vorlage ersetzt statt eine zweite anzulegen."},
                 "auftrag_id": {"type": "string", "description": "ID aus DEINE OFFENEN AUFTRÄGE, falls dieses Ergebnis einen Auftrag erfüllt."},
+                "post_typ": {"type": "string", "enum": ["", "Text", "Karussell", "Story", "Reel", "Umfrage"],
+                             "description": "NUR bei art='post': welche Unterart (siehe Notion 'Post-Typ'). "
+                             "Bestimmt, welche Bild-Pflicht gilt - Karussell braucht mehrere Bilder, "
+                             "Story genau eins, Reel ein Video statt eines Bildes. Leer = Text."},
+                "hook": {"type": "string", "description": "NUR bei art='post' (ausser Karussell/Reel): "
+                         "die erste Zeile/der Aufhaenger, einzeln benannt - wird geprueft, dass er "
+                         "wirklich am Anfang von 'inhalt' steht."},
+                "cta": {"type": "string", "description": "NUR bei art='post': die Call-to-Action-Zeile, "
+                        "falls vorhanden. Muss wortgleich der freigegebene Haupt-CTA sein (siehe "
+                        "Markenregeln) - keine eigene Formulierung."},
+                "folien": {"type": "array", "items": {"type": "string"},
+                          "description": "NUR bei post_typ='Karussell': die einzelnen Folientexte, "
+                          "eine Zeichenkette je Folie. Bestimmt, wie viele passende Bilder von "
+                          "designer noetig sind, bevor das Karussell abgenommen werden kann."},
             }, "required": ["art", "titel"]},
         )
 
@@ -330,7 +382,18 @@ class ToolFactory:
         wer = spec.get("person") or spec["name"]
 
         def pruefungsliste() -> list[dict]:
-            return ReviewQueue().zur_pruefung(limit=50)
+            # Projektleitungs eigene Vorlagen gehoeren nie in diese Liste - sie
+            # ist von der aktiven Pruefung ausgenommen (siehe team_gate.py,
+            # "kann nicht auf sich selbst als Pruefinstanz warten - zirkulaer").
+            # Bis 14.09.2026 galt das nur fuer den deterministischen Gate-
+            # Durchlauf direkt nach ihrem eigenen Lauf; dieser hier lief
+            # unabhaengig davon und zeigte ihre eigenen, gerade erst
+            # zurueckgewiesenen und neu eingereichten Stuecke trotzdem an, wenn
+            # sie zufaellig noch auf status='pruefung' standen, bevor der
+            # Gate-Durchlauf sie erneut pruefen konnte - live beobachtet: zwei
+            # "Prompt-Diagnose"-Dokumente trugen echte Rubrik-Bewertungen unter
+            # ihrem eigenen Namen ("Renate: ... Hook: nicht bestanden").
+            return [v for v in ReviewQueue().zur_pruefung(limit=50) if v["agent"] != self.svc.PROJEKTLEITUNG]
 
         def pruefung_entscheiden(review_id: str, urteil: str, begruendung: str) -> dict:
             urteil = str(urteil).strip().lower()
@@ -340,6 +403,14 @@ class ToolFactory:
                 raise ValueError("Begruendung ist zu duenn - konkret benennen, woran es liegt "
                                  "bzw. warum es passt.")
             queue = ReviewQueue()
+            # Harte Absicherung, nicht nur ein Filter in pruefungsliste(): auch
+            # wenn diese ID von woanders her genannt wird (erraten, aus einem
+            # aelteren Kontext kopiert), darf Projektleitung ihr eigenes Stueck
+            # nie aktiv beurteilen - dieselbe Zirkularitaet wie oben.
+            ziel_agent = queue.zeigen(review_id)["agent"]
+            if ziel_agent == self.svc.PROJEKTLEITUNG:
+                raise ValueError("Das ist eine eigene Vorlage von Projektleitung - die deterministischen "
+                                 "Gates entscheiden darueber automatisch, keine aktive Pruefung durch sie selbst.")
             text = f"{wer}: {str(begruendung).strip()}"
             if urteil == "freigabe":
                 ergebnis = queue.freigeben(review_id, text, akteur=spec["name"])

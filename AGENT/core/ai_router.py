@@ -41,7 +41,19 @@ class AIRouter:
     #: ESKALATIONS_MODELL_ALT (dort: OpenAI zuerst, Anthropic zweite Wahl, siehe
     #: dortiger Kommentar). Eigene Konstanten statt Import, um keine Abhaengigkeit
     #: von services.team_builder in core/ einzufuehren.
-    ESKALATIONS_MODELLE = ("cloud_openai_terra", "cloud_claude_sonnet")
+    #: DIES ist die tatsaechlich wirksame Kette, nicht AgentBuilder's Version -
+    #: generate() ignoriert force_model fuer jeden task_type ausser 'jude_chat'
+    #: (siehe unten), also hat jede Rolle mit use_ai_router=True (das ist
+    #: inzwischen praktisch jede) nur DIESE Liste. Live beobachtet 16.09.2026:
+    #: scraper (Rasmus) blieb ueber 200+ Revisionsrunden auf local_qwen_coder
+    #: haengen, weil openai/anthropic UND der komplette ollama_cloud-Provider
+    #: (alle Eintraege in routine_dispatch's Tier-Liste) gleichzeitig gesperrt
+    #: waren - cloud_gemini_flash (Google, eigener Schluessel, nicht gesperrt,
+    #: traegt 'tools') stand nirgends in der Kette, obwohl es die ganze Zeit
+    #: ueber verfuegbar war. Ein Fix in AgentBuilder allein (services/
+    #: team_builder.py) aendert hier nichts - force_model wird unten schlicht
+    #: nicht gelesen.
+    ESKALATIONS_MODELLE = ("cloud_openai_terra", "cloud_claude_sonnet", "cloud_gemini_flash")
 
     def generate(self, task_type: str, messages: list[dict], tools: list[dict] | None = None,
                 agent_name: str | None = None, allow_uncensored: bool = False,

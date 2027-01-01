@@ -67,6 +67,11 @@ class VoiceController:
         self._thread: threading.Thread | None = None
         self._guard = threading.Lock()
         self._tts_warned = False
+        self._generation = 0
+        self._closed = False
+        self._playback_lock = threading.Lock()
+        self._microphone_lock = threading.Lock()
+        self._speaking = threading.Event()
         # Einzelner Worker statt direktem Thread pro Aufruf: mehrere schnell
         # aufeinanderfolgende Chat-Antworten sollen nacheinander gesprochen
         # werden, nicht gleichzeitig über sd.play() ins Gehege kommen.
@@ -84,9 +89,13 @@ class VoiceController:
         das Wachwort Pflicht – sonst hört Jude ab dem Hochfahren dauerhaft ohne
         jede Aktivierungsgeste mit."""
         with self._guard:
+            if self._closed:
+                raise RuntimeError("Sprachsteuerung wurde endgültig beendet.")
             if self._thread and self._thread.is_alive():
                 return self.status()
             self._stop.clear()
+            self._skip.clear()
+            self._skip_all.clear()
             self._error = None
             self._wachwort_pflicht = wachwort_pflicht
             self._thread = threading.Thread(target=self._run, name="jude-voice", daemon=True)
@@ -97,8 +106,9 @@ class VoiceController:
         with self._guard:
             thread = self._thread
             self._stop.set()
-        if thread and thread.is_alive():
-            thread.join(timeout=20.0)
+        self.interrupt()
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
         self._set_state("aus")
         return self.status()
 
@@ -142,15 +152,57 @@ class VoiceController:
         last_id = items[-1]["id"] if items else since
         return {"events": items, "last_id": last_id, **self.status()}
 
-    def speak_answer(self, text: str) -> None:
-        """Liest eine Antwort aus dem Web-Chat vor, wenn Sprachsteuerung läuft.
+    def generation(self) -> int:
+        with self._guard:
+            return self._generation
 
-        Bisher rief nur die Wachwort-Schleife speak() auf – Text-Chat blieb
-        stumm, selbst bei aktivierter Sprachausgabe. Läuft im Hintergrund,
-        damit die Chat-Antwort im Browser nicht auf die Sprachausgabe wartet."""
+    def interrupt(self) -> dict:
+        """Stoppt Ausgabe und verwirft wartende sowie noch entstehende Antworten."""
+        with self._guard:
+            self._generation += 1
+            self._skip_all.set()
+            self._skip.set()
+        try:
+            import sounddevice as sd
+            sd.stop()
+        except Exception:
+            pass
+        self._emit("state", "Sprachausgabe gestoppt")
+        return self.status()
+
+    def handle_command(self, text: str) -> bool:
+        phrase = _phrase(text)
+        sleep = phrase == _phrase(self.sleep_word)
+        if phrase.startswith("jude "):
+            phrase = phrase[5:]
+        if not sleep and phrase not in {
+            "stop", "stopp", "ruhe", "sei still", "sei bitte still", "bitte sei still",
+            "hör auf", "hoer auf", "hör auf zu reden", "hoer auf zu reden",
+            "bitte stopp", "bitte stop", "sprachausgabe stoppen", "nicht weiterreden",
+        }:
+            return False
+        self._emit("heard", text)
+        if sleep:
+            self._stop.set()
+        self.interrupt()
+        return True
+
+    def shutdown(self) -> None:
+        with self._guard:
+            self._closed = True
+        self.stop()
+        self._speak_executor.shutdown(wait=True, cancel_futures=True)
+
+    def speak_answer(self, text: str, generation: int | None = None) -> None:
         if not text or not (self._thread and self._thread.is_alive()):
             return
-        self._speak_executor.submit(self._speak, text, True)
+        with self._guard:
+            if self._closed or self._stop.is_set():
+                return
+            token = self._generation if generation is None else generation
+            if token != self._generation:
+                return
+            self._speak_executor.submit(self._speak, text, True, token)
 
     def skip(self) -> dict:
         """Überspringt den gerade gesprochenen Abschnitt und geht zum nächsten Thema."""
@@ -159,9 +211,7 @@ class VoiceController:
 
     def skip_all(self) -> dict:
         """Bricht das restliche Briefing ab."""
-        self._skip_all.set()
-        self._skip.set()
-        return self.status()
+        return self.interrupt()
 
     # ------------------------------------------------------------ intern
 
@@ -174,18 +224,54 @@ class VoiceController:
             self._state = state
             self._emit("state", state)
 
-    def _speak(self, text: str, interruptible: bool = False) -> None:
-        from speech.tts import speak
-        should_stop = None
-        if interruptible:
-            should_stop = lambda: self._skip.is_set() or self._skip_all.is_set() or self._stop.is_set()
+    def _listen_for_interrupt(self, finished: threading.Event) -> None:
+        from speech.stt import record_until_silence, transcribe
         try:
-            speak(text, should_stop=should_stop)
+            with self._microphone_lock:
+                while not finished.is_set() and not self._stop.is_set():
+                    try:
+                        audio = record_until_silence(max_seconds=2.5, start_timeout=0.4,
+                                                     silence_seconds=0.25,
+                                                     should_stop=finished.is_set)
+                    except TimeoutError:
+                        continue
+                    if finished.is_set() or self._stop.is_set():
+                        break
+                    if len(audio):
+                        text = transcribe(audio)
+                        if finished.is_set() or self._stop.is_set():
+                            break
+                        if self.handle_command(text):
+                            break
         except Exception as exc:
-            if not self._tts_warned:
-                self._tts_warned = True
-                self._emit("warning", f"Sprachausgabe nicht verfügbar: {exc}")
-            logger.warning("Sprachausgabe fehlgeschlagen: %s", exc)
+            logger.warning("Sprachabbruch konnte nicht lauschen: %s", exc)
+            self._emit("warning", "Sprachabbruch nicht verfügbar; bitte Stopptaste verwenden.")
+
+    def _speak(self, text: str, interruptible: bool = False, generation: int | None = None) -> None:
+        from speech.tts import speak
+        token = self.generation() if generation is None else generation
+        with self._playback_lock:
+            if self._stop.is_set() or token != self.generation():
+                return
+            # Alle Ausgaben einschließlich Begrüßung und Rückmeldungen sind stoppbar.
+            self._skip.clear()
+            finished = threading.Event()
+            self._speaking.set()
+            monitor = threading.Thread(target=self._listen_for_interrupt, args=(finished,),
+                                       name="jude-speech-interrupt", daemon=True)
+            monitor.start()
+            try:
+                speak(text, should_stop=lambda: self._skip.is_set() or self._stop.is_set()
+                      or token != self.generation())
+            except Exception as exc:
+                if not self._tts_warned:
+                    self._tts_warned = True
+                    self._emit("warning", f"Sprachausgabe nicht verfügbar: {exc}")
+                logger.warning("Sprachausgabe fehlgeschlagen: %s", exc)
+            finally:
+                finished.set()
+                monitor.join(timeout=2.0)
+                self._speaking.clear()
 
     # -- Einmal-täglich-Zustand des vollständigen Briefings -----------------
 
@@ -209,8 +295,9 @@ class VoiceController:
         except Exception as exc:
             logger.warning("Briefing-Zustand nicht speicherbar: %s", exc)
 
-    def _speak_briefing(self) -> None:
-        if not self.briefing_enabled:
+    def _speak_briefing(self, generation: int | None = None) -> None:
+        token = self.generation() if generation is None else generation
+        if not self.briefing_enabled or token != self.generation() or self._stop.is_set():
             return
         full = not self._full_brief_done_today()
         try:
@@ -226,12 +313,12 @@ class VoiceController:
         self._skip.clear()
         self._skip_all.clear()
         for segment in segments:
-            if self._stop.is_set() or self._skip_all.is_set():
+            if self._stop.is_set() or self._skip_all.is_set() or token != self.generation():
                 break
             self._skip.clear()
             self._emit("answer", segment["text"], kind_detail="briefing", topic=segment.get("topic"))
             self._set_state("spricht")
-            self._speak(segment["text"], interruptible=True)
+            self._speak(segment["text"], interruptible=True, generation=token)
         self._skip.clear()
         self._skip_all.clear()
         if full:
@@ -261,6 +348,9 @@ class VoiceController:
         return True
 
     def _respond(self, text: str) -> None:
+        if self.handle_command(text):
+            return
+        token = self.generation()
         self._set_state("denkt")
         self._emit("heard", text)
         with self.agent_lock:
@@ -270,7 +360,7 @@ class VoiceController:
         # Auch normale Antworten müssen abbrechbar sein (Ansage Tino) – vorher
         # ließ sich nur das Briefing überspringen, lange Antworten liefen durch.
         self._skip.clear()
-        self._speak(answer, interruptible=True)
+        self._speak(answer, interruptible=True, generation=token)
         self._skip.clear()
 
     def _run(self) -> None:
@@ -293,12 +383,20 @@ class VoiceController:
         erstlauf = True
         try:
             while not self._stop.is_set():
+                if self._speaking.is_set():
+                    self._stop.wait(0.05)
+                    continue
                 if pflicht:
                     self._set_state("wartet")
                     try:
                         # Begrenzte Wartefenster halten den Thread stoppbar; lang genug,
                         # damit die Erkennungspuffer nicht mitten in der Phrase zurückgesetzt werden.
-                        listener.wait(timeout=10.0)
+                        with self._microphone_lock:
+                            try:
+                                listener.wait(timeout=10.0, should_stop=lambda:
+                                              self._stop.is_set() or self._speaking.is_set())
+                            finally:
+                                listener.close()
                     except TimeoutError:
                         continue
                     except Exception as exc:
@@ -306,42 +404,53 @@ class VoiceController:
                         self._emit("error", f"Wake-Word-Fehler: {exc}")
                         self._set_state("fehler")
                         return
+                    if self._stop.is_set():
+                        break
                     _ready_tone()
                 if pflicht or erstlauf:
                     # Freundliche Begrüßung beim Aufwachen statt das Wake-Wort als Befehl zu
                     # deuten. Ohne Wachwort-Pflicht nur einmal beim Start, sonst wiederholt sich
                     # die Begrüßung samt Briefing nach jeder stillen Pause.
+                    token = self.generation()
                     self._emit("answer", self.greeting)
                     self._set_state("spricht")
-                    self._speak(self.greeting)
-                    self._speak_briefing()
+                    self._speak(self.greeting, generation=token)
+                    self._speak_briefing(generation=token)
                     erstlauf = False
                 # Dauerhaft aktiver Zustand bis Schlafwort oder Stille (mit Wachwort-Pflicht)
                 # bzw. auf Dauer ohne (der Knopf-Klick war die Aktivierung).
                 while not self._stop.is_set():
+                    if self._speaking.is_set():
+                        self._stop.wait(0.05)
+                        continue
                     self._set_state("aktiv")
                     try:
-                        text = transcribe(record_until_silence(max_seconds=self.record_seconds,
-                                                               start_timeout=30.0))
+                        with self._microphone_lock:
+                            audio = record_until_silence(max_seconds=self.record_seconds,
+                                start_timeout=30.0, should_stop=lambda:
+                                self._stop.is_set() or self._speaking.is_set())
+                        if self._stop.is_set():
+                            break
+                        if not len(audio) or self._speaking.is_set():
+                            continue
+                        text = transcribe(audio)
                     except TimeoutError:
                         self._emit("state", "schläft nach Stille")
                         break
+                    except Exception as exc:
+                        self._error = str(exc)
+                        self._emit("error", f"Sprachbefehl konnte nicht aufgenommen werden: {exc}")
+                        self._set_state("fehler")
+                        return
                     if not text:
                         continue
-                    if _phrase(text) == _phrase(self.sleep_word):
-                        self._emit("heard", text)
-                        self._emit("answer", self.farewell)
-                        self._speak(self.farewell)
-                        if not pflicht:
-                            # Ohne Wachwort gibt es kein natuerliches "wieder einschlafen" –
-                            # der Aussenkreis wuerde sofort erneut aktiv zuhoeren. Das
-                            # Schlafwort muss hier also wirklich stoppen, nicht nur pausieren.
-                            self._stop.set()
-                        break
+                    if self.handle_command(text):
+                        continue
                     if self._maybe_feedback(text):
                         continue
                     self._respond(text)
         finally:
             if listener is not None:
                 listener.close()
-            self._set_state("aus")
+            if self._error is None:
+                self._set_state("aus")
